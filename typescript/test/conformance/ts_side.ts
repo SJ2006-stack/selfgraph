@@ -6013,6 +6013,8 @@ async function citations(graph: SelfGraph): Promise<unknown> {
     "Oslo hosts 9 schools [40, 41].",
     "She teaches 3 robots in oslo [1].",
     "Zoë is in Århus [4, 5].",
+    "Bob asked “Why?” Zoë lives in Århus [2].",
+    "U.S. schools expanded (for now.) Zoë lives in Århus [2].",
   ];
   const figures = [
     { n: 1, kind: "passage", id: "p1", text: "Sales rose 3.5% to $1.2 billion with 1,250 staff, -0.4%." },

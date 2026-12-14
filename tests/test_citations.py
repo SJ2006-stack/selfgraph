@@ -295,3 +295,21 @@ def test_check_citations_splits_a_long_run_of_sentence_stops_in_linear_time():
         report = check_citations(unit * 4_000, evidence)
         assert time.perf_counter() - start < 2 and not report.ok
     assert check_citations("Acme hired 40 engineers... [1] Acme hired 40 engineers?! [1]", evidence).ok
+
+
+def test_check_citations_splits_after_closing_punctuation():
+    evidence = [{"n": 1, "kind": "passage", "id": "p1", "text": "Ann acquired Globex Corp. next."}]
+    for first in (
+        'Bob said "No."',
+        "Bob asked “Why?”",
+        "Bob refused (for now!)",
+        "Bob said 'No.'",
+        "Bob said ‘No.’",
+        "Bob said «No.»",
+        "He runs (Acme Corp.)",
+    ):
+        report = check_citations(f"{first} Ann acquired Globex [1].", evidence)
+        assert (report.uncited, report.unsupported) == ([first], [])
+
+    report = check_citations("Ann (“Globex Corp.” next) acquired Globex [1].", evidence)
+    assert report.ok
