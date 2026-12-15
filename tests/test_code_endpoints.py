@@ -272,8 +272,22 @@ def aliased():
     def four(): ...
 
 
+def plain():
+    import router
+
+    @router.get("/plain")
+    def five(): ...
+
+
+def dotted():
+    import router.api
+
+    @router.get("/dotted")
+    def six(): ...
+
+
 @router.get("/kept")
-def five(): ...
+def seven(): ...
 """
 
 
@@ -284,6 +298,8 @@ def test_a_loop_variable_a_with_target_and_a_local_import_shadow_the_router_pref
         ("GET", "/with"),
         ("GET", "/import"),
         ("GET", "/alias"),
+        ("GET", "/plain"),
+        ("GET", "/dotted"),
         ("GET", "/admin/kept"),
     ]
 

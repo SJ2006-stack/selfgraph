@@ -125,8 +125,22 @@ def aliased():
     def four(): ...
 
 
+def plain():
+    import router
+
+    @router.get("/plain")
+    def five(): ...
+
+
+def dotted():
+    import router.api
+
+    @router.get("/dotted")
+    def six(): ...
+
+
 @router.get("/kept")
-def five(): ...
+def seven(): ...
 `;
 const EXPOSED = [
   "function:py/users.py:user endpoint:get-/users/{user_id} ",
@@ -264,6 +278,8 @@ describe.skipIf(!["python", "typescript", "java", "go"].every((l) => available(l
       "GET /with",
       "GET /import",
       "GET /alias",
+      "GET /plain",
+      "GET /dotted",
       "GET /admin/kept",
     ]);
   });
