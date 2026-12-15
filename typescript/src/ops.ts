@@ -743,7 +743,11 @@ async function evidenceVersions(runner: Runner, ns: string, rows: readonly Props
  * @param rows (readonly Props[]): evidence records.
  * @return (Promise<Map<string, Set<string>>>): each target's sources.
  */
-async function liveSources(runner: Runner, ns: string, rows: readonly Props[]): Promise<Map<string, Set<string>>> {
+export async function liveSources(
+  runner: Runner,
+  ns: string,
+  rows: readonly Props[],
+): Promise<Map<string, Set<string>>> {
   const versions = await evidenceVersions(runner, ns, rows);
   const out = new Map<string, Set<string>>();
   for (const row of rows) {
@@ -764,18 +768,38 @@ async function liveSources(runner: Runner, ns: string, rows: readonly Props[]): 
  */
 async function writeSourceCounts(runner: Runner, ns: string, counts: ReadonlyMap<string, number>): Promise<void> {
   const entities = await nodesById(runner, ns, L_ENTITY, [...counts.keys()]);
+  const byType = new Map<string, NodeRow[]>();
   for (const [eid, props] of entities) {
     if (props.source_count === counts.get(eid)) continue;
-    await runner.upsertNodes(ns, L_ENTITY, [[eid, { ...props, source_count: counts.get(eid)! }]], {
-      extra_label: props.type as string,
-    });
+    const etype = props.type as string;
+    const rows = byType.get(etype) ?? [];
+    if (!byType.has(etype)) byType.set(etype, rows);
+    rows.push([eid, { ...props, source_count: counts.get(eid)! }]);
   }
-  for (const [rid, count] of counts) {
-    if (entities.has(rid)) continue;
-    const edge = await runner.getCurrentEdge(ns, rid);
-    if (edge !== null && isRelationType(edge.type) && edge.props.source_count !== count) {
-      await runner.updateCurrentEdge(ns, rid, { source_count: count });
+  for (const [etype, rows] of byType) await runner.upsertNodes(ns, L_ENTITY, rows, { extra_label: etype });
+  const rids = [...counts.keys()].filter((rid) => !entities.has(rid));
+  const current = new Map<string, EdgeRow>();
+  for (const batch of batches(rids, RELATION_ID_BATCH)) {
+    let rows = runner.edgeVersions ? await runner.edgeVersions(ns, L_ENTITY, L_ENTITY, batch) : null;
+    if (rows === null) {
+      for (const rid of batch) {
+        const edge = await runner.getCurrentEdge(ns, rid);
+        if (edge !== null) current.set(rid, edge);
+      }
+      continue;
     }
+    for (const edge of rows) {
+      if (!(edge.props.is_current as boolean) || !isRelationType(edge.type)) continue;
+      const rid = idOf(edge.props);
+      if (!current.has(rid)) current.set(rid, edge);
+    }
+  }
+  const changed: EdgeWrite[] = [...current.entries()]
+    .filter(([, edge]) => isRelationType(edge.type) && edge.props.source_count !== counts.get(idOf(edge.props)))
+    .map(([rid, edge]) => [edge.type, edge.from_id, edge.to_id, { ...edge.props, source_count: counts.get(rid)! }]);
+  if (changed.length) {
+    await precheckEdges(runner, ns, L_ENTITY, L_ENTITY, changed);
+    await runner.createEdges(ns, L_ENTITY, L_ENTITY, changed);
   }
 }
 
@@ -1920,10 +1944,11 @@ export async function listEntities(
     (wanted === null || key(row.type as string) === wanted) &&
     (placeholder === null || Boolean(row.placeholder) === placeholder);
   const found: Props[] = [];
-  let read = 0;
+  let cursor: string | null | undefined = args.after;
   while (found.length < args.skip + args.limit) {
-    const rows = await runner.matchNodes(ns, L_ENTITY, { equals, skip: read, limit: BATCH, id_gt: args.after });
-    read += rows.length;
+    const rows = await runner.matchNodes(ns, L_ENTITY, { equals, skip: 0, limit: BATCH, id_gt: cursor });
+    if (!rows.length) break;
+    cursor = rows[rows.length - 1]!.id as string;
     found.push(...rows.filter(keep));
     if (rows.length < BATCH) break;
   }
@@ -5324,7 +5349,9 @@ export function versionAsOf<T extends Relation | Preference>(versions: Iterable<
  * @param edges (readonly EdgeRow[]): the edge versions.
  * @param decode ((e: EdgeRow) => T): turns an edge row into a Relation or Preference.
  * @param asOf (AsOf): the valid time, and the time the graph knew it by.
- * @param retired (boolean): keep the newest version of one invalidated by then instead of leaving it out.
+ * @param retired (boolean): keep the newest version of one invalidated by then instead of leaving it out. With
+ *   asOf.known, only a version written by then whose invalidation was also written by then counts, shown as the graph
+ *   held it then.
  * @return (T[]): the valid versions, one per id at most.
  */
 export function pickAsOf<T extends Relation | Preference>(
@@ -5341,14 +5368,31 @@ export function pickAsOf<T extends Relation | Preference>(
   }
   const picked: T[] = [];
   for (const group of versions.values()) {
-    const newest = group.reduce((a, b) => (b.revision > a.revision ? b : a));
-    const ended = newest.invalidated_at;
     const version =
       (asOf.window ? versionIn(group, asOf) : versionAsOf(group, asOf)) ??
-      (retired && !asOf.window && ended && epochMicros(ended) <= epochMicros(asOf.valid) ? newest : null);
+      (retired && !asOf.window ? retiredAsOf(group, asOf) : null);
     if (version !== null) picked.push(version);
   }
   return picked;
+}
+
+/**
+ * The newest version of a relation or preference retired by a point in time, as the graph knew it then.
+ *
+ * @param versions (readonly T[]): every version of one relation or preference.
+ * @param asOf (AsOf): the valid time, and the time the graph knew it by.
+ * @return (T | null): the newest version written by asOf.known, when its invalidation was also written by then and
+ *   happened at or before asOf.valid; null otherwise.
+ */
+function retiredAsOf<T extends Relation | Preference>(versions: readonly T[], asOf: AsOf): T | null {
+  const known = versions.filter((v) => knownBy(v.created_at, asOf.known));
+  if (!known.length) return null;
+  const newest = known.reduce((a, b) => (b.revision > a.revision ? b : a));
+  const ended = newest.invalidated_at;
+  if (!ended || !knownBy(newest.invalidated_known_at, asOf.known) || epochMicros(ended) > epochMicros(asOf.valid)) {
+    return null;
+  }
+  return asKnown(newest, asOf.known);
 }
 
 /**
@@ -5718,7 +5762,7 @@ function replacedBy(version: Props | undefined, known: Date): boolean {
  * @param known (Date | null): knowledge cutoff, or null to keep the stored counts.
  * @return (Promise<T[]>): records with the source counts visible at the cutoff.
  */
-async function withKnownSources<T extends Entity | Relation>(
+export async function withKnownSources<T extends Entity | Relation>(
   runner: Runner,
   ns: string,
   records: T[],
@@ -5745,7 +5789,7 @@ async function withKnownSources<T extends Entity | Relation>(
   return records.map((r) => ({ ...r, source_count: sources.get(r.id)?.size ?? 0 }));
 }
 
-type PropertyVersion = { properties: JsonObject; until: string };
+export type PropertyVersion = { properties: JsonObject; until: string };
 
 /**
  * The history_json field to write with an entity, adding its stored properties when the write replaces them.
@@ -5782,19 +5826,28 @@ export function propertyHistory(
  */
 export async function entitiesAsOf(runner: Runner, ns: string, entities: Entity[], asOf: AsOf): Promise<Entity[]> {
   if (!entities.length) return entities;
-  const cutoff = asOf.known !== null && asOf.known < asOf.valid ? asOf.known : asOf.valid;
   const stored = await nodesById(
     runner,
     ns,
     L_ENTITY,
     entities.map((e) => e.id),
   );
-  const out = entities.map((e) => {
-    const history = loads<PropertyVersion[]>(stored.get(e.id)?.history_json, []);
-    const held = history.find((h) => fromIso(h.until)! > cutoff);
-    return held === undefined ? e : { ...e, properties: held.properties };
-  });
+  const out = entities.map((e) => entityAt(e, loads<PropertyVersion[]>(stored.get(e.id)?.history_json, []), asOf));
   return withKnownSources(runner, ns, out, asOf.known);
+}
+
+/**
+ * Give an entity the properties it held at asOf, from its stored property history.
+ *
+ * @param entity (Entity): the entity as stored now.
+ * @param history (PropertyVersion[]): its decoded history_json.
+ * @param asOf (AsOf): the valid time, and the time the graph knew it by.
+ * @return (Entity): the entity with the properties stored at the earlier of asOf.valid and asOf.known.
+ */
+export function entityAt(entity: Entity, history: PropertyVersion[], asOf: AsOf): Entity {
+  const cutoff = asOf.known !== null && asOf.known < asOf.valid ? asOf.known : asOf.valid;
+  const held = history.find((h) => fromIso(h.until)! > cutoff);
+  return held === undefined ? entity : { ...entity, properties: held.properties };
 }
 
 /**
@@ -6805,7 +6858,7 @@ async function writtenByHand(
  * @param retired (readonly EdgeRow[]): the edge rows of the retiring preferences.
  * @return (Promise<EdgeRow[]>): the newest edge row of each preference one of them retired.
  */
-async function staleStances(runner: Runner, ns: string, retired: readonly EdgeRow[]): Promise<EdgeRow[]> {
+export async function staleStances(runner: Runner, ns: string, retired: readonly EdgeRow[]): Promise<EdgeRow[]> {
   const gone = new Set(retired.map((edge) => idOf(edge.props)));
   const found = new Map<string, EdgeRow>();
   const keys = dedupList(retired.map((e) => JSON.stringify([e.props.subject_entity, e.props.key])));
