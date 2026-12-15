@@ -2152,6 +2152,7 @@ const CODE_PARSE_FILES: [string, string][] = [
       'dynamic.get("/hidden", show);\n' +
       `server.use(\`/v\${n}\`, dynamic);\n`,
   ],
+  ["api/shadow.py", "from fastapi import APIRouter\nrouter = APIRouter(prefix=\"/admin\")\n\n\ndef looped():\n    for router in [APIRouter()]:\n        @router.get(\"/loop\")\n        def one(): ...\n\n\ndef entered():\n    with make() as router:\n        @router.get(\"/with\")\n        def two(): ...\n\n\ndef imported():\n    from .api import router\n\n    @router.get(\"/import\")\n    def three(): ...\n\n\ndef aliased():\n    from .api import api as router\n\n    @router.get(\"/alias\")\n    def four(): ...\n\n\n@router.get(\"/kept\")\ndef five(): ...\n"],
   ["lib/bad.cpp", "void A\x01::f() {}\nclass EXPORT_API B { int x; };\nvoid g() {}\n"],
 ];
 

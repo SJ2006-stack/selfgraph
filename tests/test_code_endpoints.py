@@ -242,6 +242,52 @@ def test_a_literal_prefix_on_the_router_is_part_of_its_routes_paths():
     ]
 
 
+SHADOWED = """from fastapi import APIRouter
+router = APIRouter(prefix="/admin")
+
+
+def looped():
+    for router in [APIRouter()]:
+        @router.get("/loop")
+        def one(): ...
+
+
+def entered():
+    with make() as router:
+        @router.get("/with")
+        def two(): ...
+
+
+def imported():
+    from .api import router
+
+    @router.get("/import")
+    def three(): ...
+
+
+def aliased():
+    from .api import api as router
+
+    @router.get("/alias")
+    def four(): ...
+
+
+@router.get("/kept")
+def five(): ...
+"""
+
+
+def test_a_loop_variable_a_with_target_and_a_local_import_shadow_the_router_prefix():
+    model = parse_file(SourceFile(0, "r.py", "r.py", "python", SHADOWED))
+    assert [(r.method, r.path) for r in model.routes] == [
+        ("GET", "/loop"),
+        ("GET", "/with"),
+        ("GET", "/import"),
+        ("GET", "/alias"),
+        ("GET", "/admin/kept"),
+    ]
+
+
 def test_express_routes_accept_static_template_paths_only():
     text = (
         'import express, { Router } from "express";\n'
