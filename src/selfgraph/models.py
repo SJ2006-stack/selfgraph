@@ -22,6 +22,7 @@ from pydantic import ValidationError as PydanticValidationError
 
 from .errors import ValidationError
 from .ids import (
+    _PROTO_KEY_ERROR,
     MAX_SAFE_INTEGER,
     _is_blank,
     _reject_proto_keys,
@@ -405,7 +406,9 @@ def as_input(model: type[M], value: Any, what: str) -> M | None:
     except PydanticValidationError as exc:
         raise validation_error(f"invalid {what}", exc) from None
     except ValidationError as exc:
-        if model is Extraction and what == "facts" and exc.field is None and isinstance(value, Mapping):
+        if exc.field is not None or str(exc) == _PROTO_KEY_ERROR:
+            raise
+        if model is Extraction and what == "facts" and isinstance(value, Mapping):
             entities = value.get("entities")
             if isinstance(entities, list | tuple):
                 for i, raw in enumerate(entities):

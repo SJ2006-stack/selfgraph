@@ -10,6 +10,7 @@ import {
   isBlank,
   isUnstorable,
   keyHint,
+  PROTO_KEY_ERROR,
   rejectProtoKeys,
   requireCleanJson,
   requireJsonDepth,
@@ -1375,6 +1376,7 @@ export function parseOrThrow<T>(schema: z.ZodType<T>, value: unknown, what: stri
       what === "facts" &&
       error instanceof ValidationError &&
       error.field == null &&
+      error.message !== PROTO_KEY_ERROR &&
       isPlainObject(value) &&
       Array.isArray(value.entities)
     ) {
