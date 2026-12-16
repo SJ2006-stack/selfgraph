@@ -375,6 +375,11 @@ below 0.6.0 raises [`unsupported_store_version`](errors.md#unsupported_store_ver
 If the server does not report a recognizable HydraDB version, the connection
 probe still runs.
 
+For large imports, split `insert.facts` into batches and record progress after
+each successful call. If HydraDB reports a query timeout, reduce the batch
+size and check the server's query time limit. The graph's `cypher_timeout`
+applies to `run_cypher` and does not extend an insert.
+
 Each node or edge row goes in one Bolt message, which HydraDB caps at 2 MiB, so a row
 may take at most 2 MiB minus 64 KiB. A larger row raises `StoreError` before
 it is written. Batches are split to stay under the cap.

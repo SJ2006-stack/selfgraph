@@ -25,6 +25,17 @@ The schema defines types; stored items only name them. `EntityType` and
 are the plain type names on stored items, such as `"Person"` or `"WORKS_AT"`.
 Without a schema, any name is accepted.
 
+When writing a schema by hand, use objects for both catalogs. Each entry in
+`entities` needs a `name`, and each entry in `relations` needs a `type`. A bare
+string such as `"Company"` fails validation. This schema describes companies and their filings.
+
+```json
+{
+  "entities": [{"name": "Company"}, {"name": "Filing"}],
+  "relations": [{"type": "FILED"}]
+}
+```
+
 ### Schema versions
 
 `version` is optional. When the schema passed and the stored one both have a
