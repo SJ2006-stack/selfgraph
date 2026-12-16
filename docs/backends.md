@@ -375,6 +375,25 @@ below 0.6.0 raises [`unsupported_store_version`](errors.md#unsupported_store_ver
 If the server does not report a recognizable HydraDB version, the connection
 probe still runs.
 
+`tenant` (and an optional `sub_tenant`) puts the graph in that HydraDB tenant
+scope, a separate graph inside the node, so a large tenant's reads never scan
+another tenant's nodes. The store connects to the scoped database
+`{database}.scope1.{tenant}.{sub_tenant}`, each id as URL-safe base64 without
+padding and `_` for no sub-tenant, the name HydraDB itself builds. A tenant that
+is empty or holds a control character or a lone surrogate, a `sub_tenant`
+without a `tenant`, or a name over 255 bytes raises
+[`invalid_setting`](errors.md#invalid_setting) naming the setting, when the
+settings are checked and before any connection opens, so `selfgraph install`
+writes nothing for them. In settings they are `tenant` and `sub_tenant`
+(`SELFGRAPH_TENANT`, `SELFGRAPH_SUB_TENANT`, `--tenant`, `--sub-tenant`), which
+also scope this project's local node, `selfgraph migrate` included; every other
+store ignores them.
+
+```python
+HydraDBStore("bolt://127.0.0.1:7687", auth=("neo4j", "<token>"), tenant="acme")  # default.scope1.YWNtZQ._
+# TypeScript: new HydraDBStore("bolt://127.0.0.1:7687", { auth: ["neo4j", "<token>"], tenant: "acme" })
+```
+
 For large imports, split `insert.facts` into batches and record progress after
 each successful call. If HydraDB reports a query timeout, reduce the batch
 size and check the server's query time limit. The graph's `cypher_timeout`

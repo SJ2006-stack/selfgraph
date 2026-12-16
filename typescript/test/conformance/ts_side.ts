@@ -161,6 +161,7 @@ import { asSchema, type ParsedSchema, requireSchemaNotOlder, Schema, validateAga
 import { decodeEntity } from "../../src/serde.js";
 import { requireIdentifier } from "../../src/stores/cypherPrimitives.js";
 import { parseDoc } from "../../src/stores/docRows.js";
+import { scopedDatabase } from "../../src/stores/hydradb.js";
 import { checkKuzuVersion, kuzuError } from "../../src/stores/kuzu.js";
 import { nodeCert, nodePort, startCommand } from "../../src/stores/localHydradb.js";
 import { expandTokens, schemaForms } from "../../src/terms.js";
@@ -526,6 +527,35 @@ const UNKNOWN_KEY_CASES: Array<["facts" | "schema", unknown]> = [
   ["schema", { relations: [{ type: "X", from_: { max_count: -(2 ** 53) } }] }],
   ["schema", { relations: [{ type: "X", from: { types: ["A"] }, from_: { types: ["B"] } }] }],
 ];
+
+const HYDRADB_SCOPE_CASES: Array<[string, string | null, string | null]> = [
+  ["tenant-a", null, null],
+  ["acme", "team-1", "hydradb"],
+  ["acme", "", null],
+  ["café/ü?", "日本", "default"],
+  ["", null, null],
+  ["a\u007fb", null, null],
+  ["a", "b\u0000", null],
+  ["a\ud800", null, null],
+  ["a", "\udfff", null],
+  ["é".repeat(90), null, null],
+];
+
+/**
+ * Build HydraDB tenant scope database names from valid and refused tenant ids.
+ *
+ * @return (unknown[]): each case's database name, or the error code, field, and message.
+ */
+function hydradbScopeCases(): unknown[] {
+  return HYDRADB_SCOPE_CASES.map(([tenant, subTenant, base]) => {
+    try {
+      return scopedDatabase(tenant, subTenant, base);
+    } catch (exc) {
+      if (!(exc instanceof ValidationError)) throw exc;
+      return [exc.code, exc.field, exc.message];
+    }
+  });
+}
 
 const FALKOR_CREDENTIAL_CASES: Array<[string, string | null]> = [
   ["redis://default:100%@127.0.0.1:1", null],
@@ -1207,6 +1237,7 @@ export function schemaWarnings(): {
   extraction_renders: string[][];
   datetime_errors: string[];
   falkor_credentials: unknown[];
+  hydradb_scopes: unknown[];
   llm_prefix_errors: unknown[];
   llm_config_errors: unknown[];
   llm_endpoint_aliases: unknown[];
@@ -1490,6 +1521,7 @@ export function schemaWarnings(): {
     ),
     terms: TERM_QUESTIONS.map((q) => [...expandTokens(tokens(q), terms, tokens)].sort(comparePy)),
     falkor_credentials: falkorCredentialCases(),
+    hydradb_scopes: hydradbScopeCases(),
     llm_prefix_errors: llmPrefixErrors(),
     llm_config_errors: llmConfigErrors(),
     llm_endpoint_aliases: llmEndpointAliases(),
@@ -6318,7 +6350,7 @@ async function pluralSeeds(
  * Number a retrieve's context from 1 and from 4, then check answers with markers, Unicode, and bad input.
  *
  * @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
- * @return (Promise<unknown>): both numbered contexts and evidence, each report, and the errors.
+ * @return (Promise<unknown>): both numbered contexts and evidence, each report, the errors, and the unspaced-script reports.
  */
 async function citations(graph: SelfGraph): Promise<unknown> {
   const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_cite` });
@@ -6332,6 +6364,22 @@ async function citations(graph: SelfGraph): Promise<unknown> {
   await g.insert.text("Zoë moved to Århus in 2021.\nShe teaches 3 classes.", { source_id: "bio" });
   const first = await g.retrieve("Zoë Århus", { numbered: true });
   const later = await g.retrieve("Zoë", { numbered: 4, budget_tokens: 40 });
+  const unspaced = [
+    { n: 1, kind: "passage", id: "p1", text: "阿克米公司在2021年收购了环球公司。" },
+    { n: 2, kind: "passage", id: "p2", text: "環球公司の本社はパリにあります。" },
+    { n: 3, kind: "passage", id: "p3", text: "บริษัทแอคมีซื้อบริษัทโกลเบ็กซ์ในปี 2021" },
+  ];
+  const unspacedAnswers = [
+    "阿克米公司在2021年收购了环球公司[1]。",
+    "阿克米公司收购了环球公司[1]。",
+    "2021年，阿克米公司收购了环球公司[1]。",
+    "本社はパリにあります[2]。",
+    "บริษัทแอคมีซื้อบริษัทโกลเบ็กซ์ [3].",
+    "阿克米公司在2021年收购了环球公司[1]。环球公司的总部在东京。",
+    "阿克米公司收购了环球公司[1]！阿克米公司收购了苹果公司[1]？",
+    "本社はパリにあります[2]。本社はロンドンにあります[2]。",
+    "บริษัทแอคมีซื้อบริษัทโกลเบ็กซ์ [3]. บริษัทแอคมีซื้อบริษัทแอปเปิล [3].",
+  ];
   const answers = [
     "Zoë lives in Århus [2]. She moved in 2021 [1]!\r\nShe teaches 3 classes.[1][3]",
     "ZOË left Oslo in 1999 [ 1 , 7 ]? The Rest is unknown. [12]\n- Ok\n[1]",
@@ -6389,6 +6437,7 @@ async function citations(graph: SelfGraph): Promise<unknown> {
       ),
       await g.checkCitations("a [1].", [{ n: 1.0, text: "a" }]),
     ],
+    unspaced: unspacedAnswers.map((a) => checkCitations(a, unspaced)),
   });
 }
 
