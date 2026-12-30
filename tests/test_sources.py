@@ -2064,3 +2064,21 @@ def test_1976_erase_takes_a_value_off_preferences_a_merge_joined():
             with pytest.raises(NotFoundError):
                 run(g.entities.unmerge(merge.id))
         assert [(p.strength, p.properties) for p in run(g.preferences.list()).items] == [(None, {})], joined
+
+
+def test_changing_a_source_back_on_the_same_date_keeps_the_preference():
+    g = fresh_graph("src")
+
+    def save(text, stance):
+        pref = {"subject_entity": "person:ann", "key": "editor", "value_entity": "tool:vim", "stance": stance}
+        facts = {
+            "entities": [{"type": "Person", "name": "Ann"}, {"type": "Tool", "name": "Vim"}],
+            "preferences": [pref],
+        }
+        run(g.insert.text(text, source_id="note", facts=facts, event_time="2026-12-01", replace_source=True))
+
+    save("Ann likes Vim.", "preference")
+    save("Ann dislikes Vim.", "disinterest")
+    save("Ann likes Vim.", "preference")
+
+    assert [p.stance for p in run(g.preferences.list()).items] == ["preference"]

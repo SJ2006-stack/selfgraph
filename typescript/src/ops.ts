@@ -8985,6 +8985,7 @@ export async function bumpWriteGeneration(runner: Runner, ns: string): Promise<[
  *   at the insert's effective time even when its evidence is from the version just recorded, as when the text is
  *   unchanged but what it yields is not.
  * @param wasCurrent (boolean): the kept version was linked and current before recording it again.
+ * @param stated (ReadonlySet<string>): the preferences the write states, which count as stated even when restated.
  * @return ([string[], InsertWarning[], NodeRow[]]): the retired relation ids, one warning per decision, and the version marks still to write last.
  */
 export async function replaceSource(
@@ -8997,6 +8998,7 @@ export async function replaceSource(
   known: Date,
   restated = false,
   wasCurrent = false,
+  stated: ReadonlySet<string> = new Set(),
 ): Promise<[string[], InsertWarning[], NodeRow[]]> {
   const stored = restated ? null : await runner.getNode(ns, L_SOURCE_VERSION, version);
   if (stored !== null && (stored.replaced_by ?? null) === null) {
@@ -9005,7 +9007,20 @@ export async function replaceSource(
       loadsStored<Array<Record<string, string | null>>>(stored, "replacements_json", [], "array"),
     );
   }
-  return supersedeSource(runner, ns, sourceId, version, version, stale, at, known, restated, wasCurrent);
+  return supersedeSource(
+    runner,
+    ns,
+    sourceId,
+    version,
+    version,
+    stale,
+    at,
+    known,
+    restated,
+    wasCurrent,
+    new Set(),
+    stated,
+  );
 }
 
 /**
@@ -10610,6 +10625,34 @@ function sourceBackfillMarks(
 }
 
 /**
+ * Read the evidence of some preferences as sourceSupport does, counting the kept version for the ones the write states.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param sourceId (string): the source id.
+ * @param keep (string | null): the version of the source that stays current, or null when none does.
+ * @param restated (boolean): evidence from this source no longer counts for a preference the write does not state.
+ * @param stated (ReadonlySet<string>): the preferences the write states.
+ * @param ids (readonly string[]): the preference ids.
+ * @return ([Map<string, Props[]>, (r: Props) => boolean]): the evidence rows by id, and whether a row counts.
+ */
+async function stanceSupport(
+  runner: Runner,
+  ns: string,
+  sourceId: string,
+  keep: string | null,
+  restated: boolean,
+  stated: ReadonlySet<string>,
+  ids: readonly string[],
+): Promise<[Map<string, Props[]>, (r: Props) => boolean]> {
+  const [rows, active] = await sourceSupport(runner, ns, sourceId, keep, ids, restated);
+  const held = new Set(ids.filter((id) => stated.has(id)).flatMap((id) => (rows.get(id) ?? []).map((r) => r.id)));
+  const counts = (r: Props): boolean =>
+    active(r) || (held.has(r.id) && r.source_id === sourceId && r.source_version === keep);
+  return [rows, counts];
+}
+
+/**
  * Retire the candidates no current evidence supports, mark every version of the source but one replaced, and
  * recount the sources of each candidate, counting the kept version's evidence even when restated, and, when the kept
  * version was replaced before, of each of its targets. A removed source's version marks are returned unwritten, for
@@ -10644,6 +10687,7 @@ async function supersedeSource(
   restated = false,
   wasCurrent = false,
   erased: ReadonlySet<string> = new Set(),
+  stated: ReadonlySet<string> = new Set(),
 ): Promise<[string[], InsertWarning[], NodeRow[]]> {
   const rows = await versionNodes(runner, ns, sourceId);
   const histories = new Map(
@@ -10746,7 +10790,7 @@ async function supersedeSource(
     runner,
     ns,
     stances,
-    (ids) => sourceSupport(runner, ns, sourceId, head, ids, restated),
+    (ids) => stanceSupport(runner, ns, sourceId, head, restated, stated, ids),
     at,
     known,
     erased,

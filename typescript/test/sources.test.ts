@@ -1382,6 +1382,25 @@ function suite(spec: StoreSpec): void {
     }
   });
 
+  it("keeps the preference when a source changes back on the same date", async () => {
+    const g = open();
+    const save = async (text: string, stance: "preference" | "disinterest") => {
+      const pref = { subject_entity: "person:ann", key: "editor", value_entity: "tool:vim", stance };
+      const entities = [
+        { type: "Person", name: "Ann" },
+        { type: "Tool", name: "Vim" },
+      ];
+      const facts = { entities, preferences: [pref] };
+      await g.insert.text(text, { source_id: "note", facts, event_time: "2026-12-01", replace_source: true });
+    };
+
+    await save("Ann likes Vim.", "preference");
+    await save("Ann dislikes Vim.", "disinterest");
+    await save("Ann likes Vim.", "preference");
+
+    expect((await g.preferences.list()).items.map((p) => p.stance)).toEqual(["preference"]);
+  });
+
   it("reads a page of sources together as it reads each source alone", async () => {
     const counts: number[] = [];
     for (const size of [4, 16]) {

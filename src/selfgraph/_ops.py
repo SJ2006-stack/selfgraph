@@ -8325,6 +8325,7 @@ async def replace_source(
     known: datetime,
     restated: bool = False,
     was_current: bool = False,
+    stated: Collection[str] = (),
 ) -> tuple[list[str], list[InsertWarning], list[tuple[str, dict]]]:
     """Make one version of a source replace its others: mark them replaced_at and replaced_by, so retrieval stops
     quoting them, and retire the current relations and preferences among some candidates whose every evidence record
@@ -8347,13 +8348,16 @@ async def replace_source(
         at the insert's effective time even when its evidence is from the version just recorded, as when the text is
         unchanged but what it yields is not.
     @param was_current (bool): the kept version was linked and current before recording it again.
+    @param stated (Collection[str]): the preferences the write states, which count as stated even when restated.
     @return (tuple[list[str], list[InsertWarning], list[tuple[str, dict]]]): the retired relation ids, one warning
         per decision, and the version marks still to write last.
     """
     stored = None if restated else await runner.get_node(ns, L_SOURCE_VERSION, version)
     if stored is not None and stored.get("replaced_by") is None:
         at = _source_version_start(stored, _stored_json(stored, "replacements_json", [], list))
-    return await _supersede_source(runner, ns, source_id, version, version, stale, at, known, restated, was_current)
+    return await _supersede_source(
+        runner, ns, source_id, version, version, stale, at, known, restated, was_current, stated=stated
+    )
 
 
 async def restated_by_held(runner: GraphPrimitives, ns: str, ids: Iterable[str], facts: Sequence[HeldFact]) -> set[str]:
@@ -9679,6 +9683,37 @@ def _source_backfill_marks(
     return marks
 
 
+async def _stance_support(
+    runner: GraphPrimitives,
+    ns: str,
+    source_id: str,
+    keep: str | None,
+    restated: bool,
+    stated: Collection[str],
+    ids: Iterable[str],
+) -> tuple[dict[str, list[dict]], Callable[[dict], bool]]:
+    """Read the evidence of some preferences as _source_support does, counting the kept version for the ones the write
+    states.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param source_id (str): the source id.
+    @param keep (str | None): the version of the source that stays current, or None when none does.
+    @param restated (bool): evidence from this source no longer counts for a preference the write does not state.
+    @param stated (Collection[str]): the preferences the write states.
+    @param ids (Iterable[str]): the preference ids.
+    @return (tuple[dict[str, list[dict]], Callable[[dict], bool]]): the evidence rows by id, and whether a row counts.
+    """
+    ids = list(ids)
+    rows, active = await _source_support(runner, ns, source_id, keep, ids, restated)
+    held = {row["id"] for pid in ids if pid in stated for row in rows.get(pid, [])}
+
+    def counts(row: dict) -> bool:
+        return active(row) or (row["id"] in held and row["source_id"] == source_id and row["source_version"] == keep)
+
+    return rows, counts
+
+
 async def _supersede_source(
     runner: GraphPrimitives,
     ns: str,
@@ -9691,6 +9726,7 @@ async def _supersede_source(
     restated: bool = False,
     was_current: bool = False,
     erased: Collection[str] = (),
+    stated: Collection[str] = (),
 ) -> tuple[list[str], list[InsertWarning], list[tuple[str, dict]]]:
     """Retire the candidates no current evidence supports, mark every version of the source but one replaced, and
     recount the sources of each candidate, counting the kept version's evidence even when restated, and, when the kept
@@ -9712,6 +9748,7 @@ async def _supersede_source(
     @param was_current (bool): the kept version was linked and current before recording it again.
     @param erased (Collection[str]): the ids of the preferences about to be deleted for good, which no longer count as
         having held until they were retired.
+    @param stated (Collection[str]): the preferences the write states, whose evidence from the kept version counts.
     @return (tuple[list[str], list[InsertWarning], list[tuple[str, dict]]]): the retired relation ids, one warning per
         decision, and the version marks still to write last.
     """
@@ -9808,7 +9845,7 @@ async def _supersede_source(
     if keep is not None and historical_marks is not None:
         await _end_backfill(runner, ns, source_id, keep, head, rows, histories, at, known)
     await _restore_stances(
-        runner, ns, stances, partial(_source_support, runner, ns, source_id, head, restated=restated), at, known, erased
+        runner, ns, stances, partial(_stance_support, runner, ns, source_id, head, restated, stated), at, known, erased
     )
     marks = historical_marks or []
     for row in rows if historical_marks is None else []:
