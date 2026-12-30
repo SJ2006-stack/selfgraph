@@ -8639,6 +8639,29 @@ export async function returnedTargets(
 }
 
 /**
+ * List the facts that come back when a replaced version of a source is saved again.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param sourceId (string | null): the source that saves the text, or null for none.
+ * @param version (string | null): the recorded version of the text, or null without a source.
+ * @param facts (ParsedExtraction): the facts the text states.
+ * @return (Promise<Set<string>>): what returnedTargets lists, or nothing when the version is not a replaced one.
+ */
+export async function resavedTargets(
+  runner: Runner,
+  ns: string,
+  sourceId: string | null,
+  version: string | null,
+  facts: ParsedExtraction,
+): Promise<Set<string>> {
+  const row = version === null ? null : await runner.getNode(ns, L_SOURCE_VERSION, version);
+  if (sourceId === null || row === null || (row.replaced_by ?? null) === null) return new Set();
+  const prior = await sourceTargets(runner, ns, sourceId);
+  return returnedTargets(runner, ns, sourceId, prior, facts);
+}
+
+/**
  * Report whether a source with no stored evidence was never recorded, and states only entities and relations.
  *
  * Such a source has no version to replace and no fact that comes back, and nothing its insert reads after its first write depends on that write, so a store that can hold the writes commits them together.

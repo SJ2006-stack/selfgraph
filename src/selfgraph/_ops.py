@@ -8048,6 +8048,25 @@ async def returned_targets(
     return {row["target_id"] for row in rows if row["source_id"] == source_id}
 
 
+async def resaved_targets(
+    runner: GraphPrimitives, ns: str, source_id: str | None, version: str | None, facts: Extraction
+) -> set[str]:
+    """List the facts that come back when a replaced version of a source is saved again.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param source_id (str | None): the source that saves the text, or None for none.
+    @param version (str | None): the recorded version of the text, or None without a source.
+    @param facts (Extraction): the facts the text states.
+    @return (set[str]): what returned_targets lists, or nothing when the version is not a replaced one.
+    """
+    row = None if version is None else await runner.get_node(ns, L_SOURCE_VERSION, version)
+    if source_id is None or row is None or row.get("replaced_by") is None:
+        return set()
+    prior = await source_targets(runner, ns, source_id)
+    return await returned_targets(runner, ns, source_id, prior, facts)
+
+
 async def first_statement(
     runner: GraphPrimitives, ns: str, source_id: str | None, facts: Extraction, warnings: Sequence[InsertWarning]
 ) -> bool:

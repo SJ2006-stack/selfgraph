@@ -1455,6 +1455,19 @@ function suite(spec: StoreSpec): void {
     },
   );
 
+  it("brings the relation back when a retired dated source is saved again", async () => {
+    const g = open({ contradiction: "supersede" });
+    const note = "Ann works at Acme.";
+    const facts = { entities: PEOPLE.slice(0, 2), relations: [WORKS] };
+    await g.insert.text(note, { source_id: "note", facts, event_time: "2024-01-01" });
+    await g.sources.retire("note");
+
+    await g.insert.text(note, { source_id: "note", facts });
+
+    const listed = (await g.relations.list()).items.map((r) => r.id);
+    expect(listed).toEqual([relationId(WORKS.from_entity, WORKS.type, WORKS.to_entity)]);
+  });
+
   it("makes a retired source current when it is saved again", async () => {
     const g = open();
     const note = "Ann works at Acme.";

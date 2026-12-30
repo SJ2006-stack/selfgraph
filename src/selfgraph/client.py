@@ -2241,6 +2241,9 @@ class SelfGraph:
             plain = restated and fingerprint is None and not (judged or caps or (resolution and resolution.changed))
             fresh = plain and not prior and await _ops.first_statement(tx, ns, replaced, resolved, warnings)
             returned = set() if fresh else await _ops.returned_targets(tx, ns, replaced, prior, resolved)
+            if source_id is not None and not replace_source:
+                resaved = await insert_version(tx, ns, source_id, parsed_text, sizes, facts, replace_source)
+                returned |= await _ops.resaved_targets(tx, ns, source_id, resaved, resolved)
             judgment = None
             if judged and self._judge_llm is not None:
                 planned = await _ops.upsert_relations(

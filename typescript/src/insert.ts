@@ -691,7 +691,7 @@ async function finishSourceReplacement(
  * @param facts (ParsedExtraction): the resolved facts.
  * @param resolution (Resolution | null): the resolution the insert planned.
  * @param prior (ReadonlySet<string>): the ids the source's current versions support.
- * @param check ({ judged: boolean; caps: ReadonlyMap<string, unknown> }): the contradiction check, which reads what the insert writes.
+ * @param check ({ judged: boolean; caps: ReadonlyMap<string, unknown>; given: ParsedExtraction }): the contradiction check, which reads what the insert writes, and the facts as given.
  * @return (Promise<[boolean, Set<string>]>): true for a source first stated by this insert, and what ops.returnedTargets lists.
  */
 async function sourceState(
@@ -701,14 +701,20 @@ async function sourceState(
   facts: ParsedExtraction,
   resolution: Resolution | null,
   prior: ReadonlySet<string>,
-  check: { judged: boolean; caps: ReadonlyMap<string, unknown> },
+  check: { judged: boolean; caps: ReadonlyMap<string, unknown>; given: ParsedExtraction },
 ): Promise<[boolean, Set<string>]> {
   const replaced = source.replace_source ? source.source_id : null;
   const plain = source.restated && source.fingerprint == null && !check.judged && !check.caps.size && !prior.size;
   if (plain && !(resolution && changedFacts(resolution))) {
     if (await ops.firstStatement(tx, ns, replaced, facts, source.warnings)) return [true, new Set()];
   }
-  return [false, await ops.returnedTargets(tx, ns, replaced, prior, facts)];
+  const returned = await ops.returnedTargets(tx, ns, replaced, prior, facts);
+  if (source.replace_source) return [false, returned];
+  const id = source.source_id;
+  if (id === null) return [false, returned];
+  const version = await insertVersion(tx, ns, id, source.parsed_text, source.sizes ?? null, check.given, false);
+  const resaved = await ops.resavedTargets(tx, ns, id, version, facts);
+  return [false, new Set([...returned, ...resaved])];
 }
 
 /**
@@ -896,7 +902,11 @@ export class Insert {
       await ops.requirePreferenceIdentities(tx, ns, resolved.preferences);
       const replaced = source.replace_source ? source.source_id : null;
       const prior = replaced === null ? new Set<string>() : await ops.sourceTargets(tx, ns, replaced);
-      const [fresh, returned] = await sourceState(tx, ns, source, resolved, resolution, prior, { judged, caps });
+      const [fresh, returned] = await sourceState(tx, ns, source, resolved, resolution, prior, {
+        judged,
+        caps,
+        given: facts,
+      });
       let judgment: ((at: Date) => Promise<InsertWarning[]>) | null = null;
       if (judged && llm !== null) {
         const planned = await ops.upsertRelations(
