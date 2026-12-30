@@ -11498,6 +11498,7 @@ async function writePreferenceBatch(
   const retired: EdgeWrite[] = [];
   const rows: EdgeWrite[] = [];
   const fresh = new Map<string, Props>();
+  const earlier: string[] = [];
   const write = (p: Preference, props: Props): EdgeWrite => [
     preferenceEdgeType(p.stance),
     p.profile_id,
@@ -11529,6 +11530,7 @@ async function writePreferenceBatch(
     if (base?.is_current) {
       retired.push(write(next, { ...newestEdge(edges)!.props, is_current: false }));
       rows.push(write(next, props));
+      if (epochMicros(effectiveTime(next)) < epochMicros(effectiveTime(base))) earlier.push(pid);
     } else fresh.set(pid, props);
   }
   const rivals = await keyRivals(runner, ns, settle ? [...fresh.keys()].map((pid) => stored.get(pid)!) : []);
@@ -11557,7 +11559,45 @@ async function writePreferenceBatch(
     );
     await runner.createEdges(ns, L_PROFILE, L_ENTITY, [...retired, ...rows]);
   }
+  if (settle) {
+    for (const [pid, pref] of stored) if (fresh.has(pid) && pref.invalidated_by) earlier.push(pref.invalidated_by);
+    if (earlier.length) await endSuperseded(runner, ns, [...new Set(earlier)].sort(), stored);
+  }
   return stored;
+}
+
+/**
+ * End each opposite stance a preference retired where that preference's current stretch began, when the start moved
+ * back past the end it was given.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param retirers (string[]): the ids of the preferences whose start moved earlier or that retired a new one.
+ * @param stored (Map<string, Preference>): the written versions by id, updated in place.
+ */
+async function endSuperseded(
+  runner: Runner,
+  ns: string,
+  retirers: string[],
+  stored: Map<string, Preference>,
+): Promise<void> {
+  for (const edges of (await relationVersions(runner, ns, retirers, "preference")).values()) {
+    if (!newestEdge(edges)!.props.is_current) continue;
+    const start = runStart(edges.map(preferenceOf));
+    for (const edge of await staleStances(runner, ns, edges)) {
+      const old = preferenceOf(edge);
+      const end = old.invalidated_at;
+      if (end == null || !(epochMicros(effectiveTime(old)) < epochMicros(start))) continue;
+      if (!(epochMicros(start) < epochMicros(end))) continue;
+      const stamp = toIso(start);
+      await schedule(runner, ns, [{ id: old.id, invalidated_at: stamp }]);
+      await runner.createEdges(ns, L_PROFILE, L_ENTITY, [
+        [edge.type, edge.from_id, edge.to_id, { ...edge.props, invalidated_at: stamp }],
+      ]);
+      const written = stored.get(old.id);
+      if (written) stored.set(old.id, { ...written, invalidated_at: start });
+    }
+  }
 }
 
 export interface CreatePreferenceArgs {

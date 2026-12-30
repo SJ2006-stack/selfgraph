@@ -1001,3 +1001,18 @@ def test_many_preferences_are_written_together_as_one_at_a_time_writes_them(monk
         g = graph(size)
         counts.append(len(store_calls(g, monkeypatch, partial(g.insert.facts, {"preferences": batch(size)}))))
     assert counts[0] == counts[1]
+
+
+@pytest.mark.parametrize("order", [(2018, 2022, 2020), (2020, 2022, 2018), (2022, 2018, 2020)])
+def test_an_opposite_stance_ends_where_the_restated_one_starts(order):
+    g = fresh_graph("prefs")
+    run(g.insert.facts({"entities": [{"type": "Team", "name": "Core"}, {"type": "Tool", "name": "Slack"}]}))
+    for year in order:
+        stance = "preference" if year == 2018 else "disinterest"
+        pref = {"subject_entity": "team:core", "key": "chat", "value_entity": "tool:slack", "stance": stance}
+        run(g.insert.facts({"preferences": [{**pref, "event_time": f"{year}-01-01"}]}, source_id=f"note-{year}"))
+
+    context = run(g.retrieve("what does Core think of Slack", as_of="2021-01-01")).context
+
+    assert "Core avoids Slack" in context
+    assert "Core prefers Slack" not in context

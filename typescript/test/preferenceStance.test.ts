@@ -845,6 +845,35 @@ function suite(spec: StoreSpec) {
     expect(counts[0]).toBe(counts[1]);
   });
 
+  it("ends an opposite stance where the restated one starts", async () => {
+    for (const order of [
+      [2018, 2022, 2020],
+      [2020, 2022, 2018],
+      [2022, 2018, 2020],
+    ]) {
+      const g = open();
+      await g.insert.facts({
+        entities: [
+          { type: "Team", name: "Core" },
+          { type: "Tool", name: "Slack" },
+        ],
+      });
+      for (const year of order) {
+        const stance = year === 2018 ? "preference" : "disinterest";
+        const pref = { subject_entity: "team:core", key: "chat", value_entity: "tool:slack", stance } as const;
+        await g.insert.facts(
+          { preferences: [{ ...pref, event_time: `${year}-01-01` }] },
+          { source_id: `note-${year}` },
+        );
+      }
+
+      const { context } = await g.retrieve("what does Core think of Slack", { as_of: "2021-01-01" });
+
+      expect(context).toContain("Core avoids Slack");
+      expect(context).not.toContain("Core prefers Slack");
+    }
+  });
+
   it.each([1, 2])(
     "correct revision %i keeps the opposite stance retired from the preference start",
     async (revision) => {
