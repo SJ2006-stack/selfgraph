@@ -8331,6 +8331,36 @@ async def replace_source(
     return await _supersede_source(runner, ns, source_id, version, version, stale, at, known, restated, was_current)
 
 
+async def revive_version(
+    runner: GraphPrimitives, ns: str, source_id: str, version: str, at: datetime, known: datetime
+) -> None:
+    """Make a replaced version of a source current again, when its content is saved again without replace_source.
+
+    The source's other versions stay as they are.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param source_id (str): the source id.
+    @param version (str): the replaced version that was saved again.
+    @param at (datetime): the insert's effective time, when the version counts again.
+    @param known (datetime): the timestamp of the write.
+    @return (None): nothing.
+    """
+    row = await runner.get_node(ns, L_SOURCE_VERSION, version)
+    if row is None or row.get("replaced_by") is None:
+        return
+    history = _stored_json(row, "replacements_json", [], list)
+    if history:
+        history[-1].update(until=to_iso(known), valid_until=to_iso(at))
+    mark = {**row, "replaced_at": None, "replaced_by": None, "replacements_json": _dumps(history)}
+    targets = await _version_targets(runner, ns, source_id, version)
+    await _drop_witnesses(runner, ns, targets)
+    support = await _nodes_where(runner, ns, L_EVIDENCE, "target_id", targets)
+    live = await _live_sources(runner, ns, support, {version: mark})
+    await _write_source_counts(runner, ns, {target: len(live.get(target, ())) for target in targets})
+    await runner.upsert_node(ns, L_SOURCE_VERSION, version, mark)
+
+
 async def restated_by_held(runner: GraphPrimitives, ns: str, ids: Iterable[str], facts: Sequence[HeldFact]) -> set[str]:
     """List the relations, preferences, and decisions among some ids that link the same entities as a held fact.
 

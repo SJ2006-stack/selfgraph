@@ -1454,6 +1454,23 @@ function suite(spec: StoreSpec): void {
       }
     },
   );
+
+  it("makes a retired source current when it is saved again", async () => {
+    const g = open();
+    const note = "Ann works at Acme.";
+    const facts = { entities: PEOPLE.slice(0, 2), relations: [WORKS] };
+    const works = relationId(WORKS.from_entity, WORKS.type, WORKS.to_entity);
+    const first = await g.insert.text(note, { source_id: "note", facts });
+    await g.sources.retire("note");
+
+    const again = await g.insert.text(note, { source_id: "note", facts });
+
+    expect(again.source_version).toBe(first.source_version);
+    expect((await g.sources.get("note"))!.retired_at).toBeNull();
+    expect((await g.relations.get(works))!.source_count).toBe(1);
+    expect((await g.sources.retire("note")).source_diff!.retired).toEqual([works]);
+    expect((await g.relations.list()).items).toEqual([]);
+  });
 }
 
 await forEachStore("sources", suite);

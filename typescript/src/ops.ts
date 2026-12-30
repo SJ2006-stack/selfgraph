@@ -8944,6 +8944,40 @@ export async function bumpWriteGeneration(runner: Runner, ns: string): Promise<[
 }
 
 /**
+ * Make a replaced version of a source current again, when its content is saved again without replace_source.
+ *
+ * The source's other versions stay as they are.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param sourceId (string): the source id.
+ * @param version (string): the replaced version that was saved again.
+ * @param at (Date): the insert's effective time, when the version counts again.
+ * @param known (Date): the timestamp of the write.
+ */
+export async function reviveVersion(
+  runner: Runner,
+  ns: string,
+  sourceId: string,
+  version: string,
+  at: Date,
+  known: Date,
+): Promise<void> {
+  const row = await runner.getNode(ns, L_SOURCE_VERSION, version);
+  if (row === null || (row.replaced_by ?? null) === null) return;
+  const history = loadsStored<Array<Record<string, string | null>>>(row, "replacements_json", [], "array");
+  const last = history.at(-1);
+  if (last) Object.assign(last, { until: toIso(known), valid_until: toIso(at) });
+  const mark = { ...row, replaced_at: null, replaced_by: null, replacements_json: dumps(history) };
+  const targets = await versionTargets(runner, ns, sourceId, version);
+  await dropWitnesses(runner, ns, targets);
+  const support = await nodesWhere(runner, ns, L_EVIDENCE, "target_id", targets);
+  const live = await liveSources(runner, ns, support, new Map([[version, mark]]));
+  await writeSourceCounts(runner, ns, new Map(targets.map((target) => [target, live.get(target)?.size ?? 0])));
+  await runner.upsertNode(ns, L_SOURCE_VERSION, version, mark);
+}
+
+/**
  * Make one version of a source replace its others: mark them replaced_at and replaced_by, so retrieval stops quoting
  * them, and retire the current relations and preferences among some candidates whose every evidence record is from
  * one of them, as a newer fact retires one: invalidated_at is set and nothing is deleted. Such a decision is marked

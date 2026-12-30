@@ -2477,6 +2477,11 @@ class SelfGraph:
                         await tx.upsert_nodes(ns, L_SOURCE_VERSION, marks)
                     diff = SourceDiff(kept=sorted(produced & prior), added=sorted(produced - prior), retired=retired)
 
+            if not replace_source and source_id is not None and source_version is not None:
+                await _ops.revive_version(
+                    tx, ns, source_id, source_version, aware(default_event_time or created_at), created_at
+                )
+
             left = "off" if conflicts == "off" else "warn"
             bridged = (
                 []
