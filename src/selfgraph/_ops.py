@@ -4673,9 +4673,7 @@ class Contradictions:
         """
         found = [v for v in self._versions.get(version.id, ()) if v.revision < version.revision] + [version]
         self._versions[version.id] = found
-        explicit = _scheduled_explicit_end(found)
-        stretch = found if explicit is None else [v for v in found if v.revision <= explicit.revision]
-        self._starts[version.id] = _run_start(stretch)
+        self._starts[version.id] = _run_start(found)
         written = version.is_current or restored
         when = min(aware(v.created_at) for v in found) if restored else aware(version.created_at)
         if version.is_current:
@@ -5004,8 +5002,8 @@ class Contradictions:
                     if not versions:
                         continue
                     last = versions[-1]
-                    until, known = last.invalidated_at, last.invalidated_known_at
-                    if until is None or known is None or until <= known:
+                    until = last.invalidated_at
+                    if until is None or last.invalidated_known_at is None:
                         continue
                     displaced = self._overlap_before(newer, limit, rid, windows, until)
                     if displaced is None:

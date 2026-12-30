@@ -2724,6 +2724,33 @@ function suite(spec: StoreSpec): void {
     expect(seen).toEqual([...ids.filter((id) => id !== ids[3] && id !== ids[9]), "relation:r99"]);
   });
 
+  it("keeps max_count when an ended relation restarts earlier", async () => {
+    for (const end of ["2020-01-01", "2095-01-01"]) {
+      const schema = { relations: [{ type: "WORKS_AT", from: { max_count: 1 } }] };
+      const g = open({ schema, contradiction: "supersede" });
+      await g.entities.create("Ann", "Person");
+      await g.entities.create("Acme", "Company");
+      await g.entities.create("Globex", "Company");
+      const worksAt = async (to_entity: string, year: number) => {
+        const job = { from_entity: "person:ann", type: "WORKS_AT", to_entity, event_time: `${year}-01-01` };
+        return (await g.insert.facts({ relations: [job] })).relations[0]!.id;
+      };
+
+      await worksAt("company:acme", 2010);
+      const globex = await worksAt("company:globex", 2015);
+      await g.relations.end(globex, { at: end });
+      await worksAt("company:globex", 2005);
+
+      const employers = async (year: number) =>
+        (await g.relations.list({ as_of: `${year}-06-01` })).items.map((r) => r.to_entity);
+      expect([await employers(2007), await employers(2012), await employers(2022)]).toEqual([
+        ["company:globex"],
+        ["company:acme"],
+        ["company:acme"],
+      ]);
+    }
+  });
+
   it("correct refuses a start at or after the next revision or the end", async () => {
     const g = await graph("supersede");
     await insert(g, [annAt("acme", 2020)]);

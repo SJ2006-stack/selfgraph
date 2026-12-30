@@ -1326,3 +1326,26 @@ def test_versions_say_why_a_version_ended():
     assert reasons == {acme.id: "superseded", globex.id: None, knows.id: "ended", advises: "source"}
     listed = run(g.relations.list(as_of="2100-01-01", include_invalidated=True)).items
     assert {r.id: r.invalidated_reason for r in listed} == reasons
+
+
+@pytest.mark.parametrize("end", ["2020-01-01", "2095-01-01"])
+def test_an_ended_relation_stated_again_with_an_earlier_start_keeps_max_count(end):
+    schema = {"relations": [{"type": "WORKS_AT", "from": {"max_count": 1}}]}
+    g = fresh_graph("contra", schema=schema, contradiction="supersede")
+    for name, kind in (("Ann", "Person"), ("Acme", "Company"), ("Globex", "Company")):
+        run(g.entities.create(name, kind))
+
+    def works_at(company, year):
+        job = {"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": company, "event_time": f"{year}-01-01"}
+        return run(g.insert.facts({"relations": [job]})).relations[0].id
+
+    works_at("company:acme", 2010)
+    globex = works_at("company:globex", 2015)
+    if end:
+        run(g.relations.end(globex, at=end))
+    works_at("company:globex", 2005)
+
+    def employers(year):
+        return [r.to_entity for r in run(g.relations.list(as_of=f"{year}-06-01")).items]
+
+    assert [employers(year) for year in (2007, 2012, 2022)] == [["company:globex"], ["company:acme"], ["company:acme"]]

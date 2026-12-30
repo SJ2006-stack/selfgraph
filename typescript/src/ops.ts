@@ -4769,9 +4769,7 @@ export class Contradictions {
   rank(version: Relation, restored = false): Rank {
     const found = [...(this.versions.get(version.id) ?? []).filter((v) => v.revision < version.revision), version];
     this.versions.set(version.id, found);
-    const explicit = scheduledExplicitEnd(found);
-    const stretch = explicit === null ? found : found.filter((v) => v.revision <= explicit.revision);
-    this.starts.set(version.id, runStart(stretch));
+    this.starts.set(version.id, runStart(found));
     const written = restored
       ? found.reduce(
           (min, v) => (epochMicros(v.created_at) < epochMicros(min) ? v.created_at : min),
@@ -5176,7 +5174,7 @@ export class Contradictions {
           const last = this.versions.get(rid)?.at(-1);
           if (last === undefined) continue;
           const { invalidated_at: until, invalidated_known_at: known } = last;
-          if (until === null || known === null || epochMicros(until) <= epochMicros(known)) continue;
+          if (until === null || known === null) continue;
           displaced = this.overlapBefore(newer, limit, rid, windows, until);
           if (displaced === null) continue;
           if (this.certified.has(rid)) {
