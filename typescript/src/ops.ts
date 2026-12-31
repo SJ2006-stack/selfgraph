@@ -5355,13 +5355,13 @@ export class Contradictions {
   }
 
   /**
-   * Check again the limits at the endpoints of an ended relation stated with an earlier start.
+   * Check again the limits at the endpoints of a relation ended by hand and stated with an earlier start.
    *
    * @param version (Relation): the written version.
    * @param moved (ReadonlySet<string>): the ids this write gave another start.
    */
   restate(version: Relation, moved: ReadonlySet<string>): void {
-    if (version.is_current || !moved.has(version.id)) return;
+    if (version.is_current || version.invalidated_by !== null || !moved.has(version.id)) return;
     const rank: Rank = [...this.rank(version), epochMicros(version.created_at)];
     for (const [slot, limit] of capSlots(this.caps, version.type, version.from_entity, version.to_entity)) {
       const key = JSON.stringify(slot);

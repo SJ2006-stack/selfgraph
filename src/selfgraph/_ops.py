@@ -5136,11 +5136,13 @@ class Contradictions:
         return warnings
 
     def restate(self, version: Relation) -> None:
-        """Check again the limits at the endpoints of an ended relation stated with an earlier start.
+        """Check again the limits at the endpoints of a relation ended by hand and stated with an earlier start.
 
         @param version (Relation): the new version, which stays retired.
         @return (None): nothing.
         """
+        if version.invalidated_by is not None:
+            return
         rank = (*self.rank(version), _micros(version.created_at))
         for key, limit in _cap_slots(self._caps, version.type, version.from_entity, version.to_entity):
             held = self._past.get(key, {})
