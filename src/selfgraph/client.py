@@ -2514,7 +2514,7 @@ class SelfGraph:
                         created_at,
                         restates or completes,
                         source_version in had,
-                        stated,
+                        _ops.stated_starts(resolved.preferences, start),
                     )
                 )
                 preferences = await _ops.current_stances(tx, ns, preferences)

@@ -1605,6 +1605,13 @@ function suite(spec: StoreSpec): void {
     await save("T0 likes.", "preference", "nano", "2026-11-01", "other");
 
     expect(await stances()).toEqual(["preference tool:nano", "preference tool:vim"]);
+
+    await save("Ann likes Helix.", "preference", "helix", "2026-11-01", "third");
+    await save("Ann dislikes Helix.", "disinterest", "helix", "2026-12-01", "third");
+    const later = await save("Ann likes Helix.", "preference", "helix", "2026-12-01", "third");
+
+    expect(later.preferences.map((p) => [p.stance, p.is_current])).toEqual([["preference", true]]);
+    expect(await stances()).toEqual(["preference tool:helix", "preference tool:nano", "preference tool:vim"]);
   });
 
   it("reads a page of sources together as it reads each source alone", async () => {

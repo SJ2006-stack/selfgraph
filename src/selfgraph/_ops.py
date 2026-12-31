@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache, partial
+from types import MappingProxyType
 from typing import Any, NamedTuple, TypeGuard, TypeVar, cast, get_args
 
 from pydantic import BaseModel
@@ -1365,6 +1366,20 @@ def stated_facts(preferences: Iterable[PreferenceInput]) -> dict[str, dict[str, 
         pid = p.id or _ids.preference_id(p.subject_entity, p.stance, p.key, p.value_entity)
         given.setdefault(pid, {}).update(_fact_values("preference", p.model_dump()))
     return given
+
+
+def stated_starts(preferences: Iterable[PreferenceInput], default: datetime | None) -> dict[str, datetime | None]:
+    """The start an insert states for each preference, a later input that gives one replacing an earlier one.
+
+    @param preferences (Iterable[PreferenceInput]): the preferences to write.
+    @param default (datetime | None): the insert's own event time.
+    @return (dict[str, datetime | None]): the start by preference id, None for an undated statement.
+    """
+    starts: dict[str, datetime | None] = {}
+    for p in preferences:
+        pid = p.id or _ids.preference_id(p.subject_entity, p.stance, p.key, p.value_entity)
+        starts[pid] = p.event_time if p.event_time is not None else starts.get(pid, default)
+    return starts
 
 
 async def hand_facts(
@@ -8589,7 +8604,7 @@ async def replace_source(
     known: datetime,
     restated: bool = False,
     was_current: bool = False,
-    stated: Collection[str] = (),
+    stated: Mapping[str, datetime | None] = MappingProxyType({}),
 ) -> tuple[list[str], list[InsertWarning], list[tuple[str, dict]]]:
     """Make one version of a source replace its others: mark them replaced_at and replaced_by, so retrieval stops
     quoting them, and retire the current relations and preferences among some candidates whose every evidence record
@@ -8612,7 +8627,8 @@ async def replace_source(
         at the insert's effective time even when its evidence is from the version just recorded, as when the text is
         unchanged but what it yields is not.
     @param was_current (bool): the kept version was linked and current before recording it again.
-    @param stated (Collection[str]): the preferences the write states, which count as stated even when restated.
+    @param stated (Mapping[str, datetime | None]): the preferences the write states, which count as stated even when
+        restated, and the start it gives each (see stated_starts).
     @return (tuple[list[str], list[InsertWarning], list[tuple[str, dict]]]): the retired relation ids, one warning
         per decision, and the version marks still to write last.
     """
@@ -10029,7 +10045,7 @@ async def _stance_support(
     source_id: str,
     keep: str | None,
     restated: bool,
-    stated: Collection[str],
+    stated: Mapping[str, datetime | None],
     ids: Iterable[str],
 ) -> tuple[dict[str, list[dict]], Callable[[dict], bool]]:
     """Read the evidence of some preferences as _source_support does, counting the kept version for the ones the write
@@ -10040,16 +10056,21 @@ async def _stance_support(
     @param source_id (str): the source id.
     @param keep (str | None): the version of the source that stays current, or None when none does.
     @param restated (bool): evidence from this source no longer counts for a preference the write does not state.
-    @param stated (Collection[str]): the preferences the write states.
+    @param stated (Mapping[str, datetime | None]): the preferences the write states, and the start it gives each.
     @param ids (Iterable[str]): the preference ids.
     @return (tuple[dict[str, list[dict]], Callable[[dict], bool]]): the evidence rows by id, and whether a row counts.
     """
     ids = list(ids)
     rows, active = await _source_support(runner, ns, source_id, keep, ids, restated)
     versions = await _relation_versions(runner, ns, [pid for pid in ids if pid in stated], "preference")
-    newest = {pid: _preference_of(max(edges, key=_revision)) for pid, edges in versions.items()}
-    level = [p for p in newest.values() if p.invalidated_at is None or effective_time(p) >= p.invalidated_at]
-    held = {row["id"] for p in level for row in rows.get(p.id, [])}
+    held = set()
+    for pid, edges in versions.items():
+        newest, named = _preference_of(max(edges, key=_revision)), stated[pid]
+        start = effective_time(newest)
+        if named is not None and not _corrected_away(named, map(_preference_of, edges)):
+            start = max(start, aware(named))
+        if newest.invalidated_at is None or start >= newest.invalidated_at:
+            held.update(row["id"] for row in rows.get(pid, []))
 
     def counts(row: dict) -> bool:
         return active(row) or (row["id"] in held and row["source_id"] == source_id and row["source_version"] == keep)
@@ -10069,7 +10090,7 @@ async def _supersede_source(
     restated: bool = False,
     was_current: bool = False,
     erased: Collection[str] = (),
-    stated: Collection[str] = (),
+    stated: Mapping[str, datetime | None] = MappingProxyType({}),
 ) -> tuple[list[str], list[InsertWarning], list[tuple[str, dict]]]:
     """Retire the candidates no current evidence supports, mark every version of the source but one replaced, and
     recount the sources of each candidate, counting the kept version's evidence even when restated, and, when the kept
@@ -10091,7 +10112,8 @@ async def _supersede_source(
     @param was_current (bool): the kept version was linked and current before recording it again.
     @param erased (Collection[str]): the ids of the preferences about to be deleted for good, which no longer count as
         having held until they were retired.
-    @param stated (Collection[str]): the preferences the write states, whose evidence from the kept version counts.
+    @param stated (Mapping[str, datetime | None]): the preferences the write states, whose evidence from the kept
+        version counts, and the start it gives each.
     @return (tuple[list[str], list[InsertWarning], list[tuple[str, dict]]]): the retired relation ids, one warning per
         decision, and the version marks still to write last.
     """

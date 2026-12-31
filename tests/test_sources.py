@@ -2305,3 +2305,10 @@ def test_changing_a_source_back_on_the_same_date_keeps_the_preference():
     save("T0 likes.", "preference", "nano", "2026-11-01", "other")
 
     assert stances() == [("tool:nano", "preference"), ("tool:vim", "preference")]
+
+    save("Ann likes Helix.", "preference", "helix", "2026-11-01", "third")
+    save("Ann dislikes Helix.", "disinterest", "helix", "2026-12-01", "third")
+    later = save("Ann likes Helix.", "preference", "helix", "2026-12-01", "third")
+
+    assert [(p.stance, p.is_current) for p in later.preferences] == [("preference", True)]
+    assert stances() == [("tool:helix", "preference"), ("tool:nano", "preference"), ("tool:vim", "preference")]

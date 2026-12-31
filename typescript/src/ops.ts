@@ -1290,6 +1290,25 @@ export function statedFacts(preferences: readonly ParsedPreferenceInput[]): Map<
 }
 
 /**
+ * The start an insert states for each preference, a later input that gives one replacing an earlier one.
+ *
+ * @param preferences (readonly ParsedPreferenceInput[]): the preferences to write.
+ * @param fallback (Date | null): the insert's own event time.
+ * @return (Map<string, Date | null>): the start by preference id, null for an undated statement.
+ */
+export function statedStarts(
+  preferences: readonly ParsedPreferenceInput[],
+  fallback: Date | null,
+): Map<string, Date | null> {
+  const starts = new Map<string, Date | null>();
+  for (const p of preferences) {
+    const pid = p.id || ids.preferenceId(p.subject_entity, p.stance, p.key, p.value_entity);
+    starts.set(pid, p.event_time ?? starts.get(pid) ?? fallback);
+  }
+  return starts;
+}
+
+/**
  * Build the record of the hand write of each stored preference with no evidence, before a source writes over the
  * values its versions gave.
  *
@@ -9342,7 +9361,7 @@ export async function reviveVersion(
  *   at the insert's effective time even when its evidence is from the version just recorded, as when the text is
  *   unchanged but what it yields is not.
  * @param wasCurrent (boolean): the kept version was linked and current before recording it again.
- * @param stated (ReadonlySet<string>): the preferences the write states, which count as stated even when restated.
+ * @param stated (ReadonlyMap<string, Date | null>): the preferences the write states, which count as stated even when restated, and the start it gives each (see statedStarts).
  * @return ([string[], InsertWarning[], NodeRow[]]): the retired relation ids, one warning per decision, and the version marks still to write last.
  */
 export async function replaceSource(
@@ -9355,7 +9374,7 @@ export async function replaceSource(
   known: Date,
   restated = false,
   wasCurrent = false,
-  stated: ReadonlySet<string> = new Set(),
+  stated: ReadonlyMap<string, Date | null> = new Map(),
 ): Promise<[string[], InsertWarning[], NodeRow[]]> {
   const stored = restated ? null : await runner.getNode(ns, L_SOURCE_VERSION, version);
   if (stored !== null && (stored.replaced_by ?? null) === null) {
@@ -11040,7 +11059,7 @@ export async function currentStances(runner: Runner, ns: string, prefs: readonly
  * @param sourceId (string): the source id.
  * @param keep (string | null): the version of the source that stays current, or null when none does.
  * @param restated (boolean): evidence from this source no longer counts for a preference the write does not state.
- * @param stated (ReadonlySet<string>): the preferences the write states.
+ * @param stated (ReadonlyMap<string, Date | null>): the preferences the write states, and the start it gives each.
  * @param ids (readonly string[]): the preference ids.
  * @return ([Map<string, Props[]>, (r: Props) => boolean]): the evidence rows by id, and whether a row counts.
  */
@@ -11050,7 +11069,7 @@ async function stanceSupport(
   sourceId: string,
   keep: string | null,
   restated: boolean,
-  stated: ReadonlySet<string>,
+  stated: ReadonlyMap<string, Date | null>,
   ids: readonly string[],
 ): Promise<[Map<string, Props[]>, (r: Props) => boolean]> {
   const [rows, active] = await sourceSupport(runner, ns, sourceId, keep, ids, restated);
@@ -11060,10 +11079,16 @@ async function stanceSupport(
     ids.filter((id) => stated.has(id)),
     "preference",
   );
-  const level = [...versions.values()]
-    .map((edges) => preferenceOf(newestEdge(edges)!))
-    .filter((p) => p.invalidated_at == null || epochMicros(effectiveTime(p)) >= epochMicros(p.invalidated_at));
-  const held = new Set(level.flatMap((p) => (rows.get(p.id) ?? []).map((r) => r.id)));
+  const held = new Set<unknown>();
+  for (const [pid, edges] of versions) {
+    const newest = preferenceOf(newestEdge(edges)!);
+    const named = stated.get(pid) ?? null;
+    let start = epochMicros(effectiveTime(newest));
+    if (named !== null && !correctedAway(named, edges.map(preferenceOf))) start = Math.max(start, epochMicros(named));
+    if (newest.invalidated_at == null || start >= epochMicros(newest.invalidated_at)) {
+      for (const row of rows.get(pid) ?? []) held.add(row.id);
+    }
+  }
   const counts = (r: Props): boolean =>
     active(r) || (held.has(r.id) && r.source_id === sourceId && r.source_version === keep);
   return [rows, counts];
@@ -11104,7 +11129,7 @@ async function supersedeSource(
   restated = false,
   wasCurrent = false,
   erased: ReadonlySet<string> = new Set(),
-  stated: ReadonlySet<string> = new Set(),
+  stated: ReadonlyMap<string, Date | null> = new Map(),
 ): Promise<[string[], InsertWarning[], NodeRow[]]> {
   const rows = await versionNodes(runner, ns, sourceId);
   const histories = new Map(

@@ -598,7 +598,7 @@ export interface Provenance {
  *
  * @param tx (GraphPrimitives): the active write runner.
  * @param ns (string): the namespace.
- * @param args (object): source, version, whether it replaces the other versions, whether the graph may finish an incomplete version, prior targets, entities, relations, stated ids, flags, caps, timestamps, and whether the insert completes a version stored incomplete.
+ * @param args (object): source, version, whether it replaces the other versions, whether the graph may finish an incomplete version, prior targets, entities, relations, stated ids, the start stated for each preference, flags, caps, timestamps, and whether the insert completes a version stored incomplete.
  * @return (Promise<[Entity[], Relation[], SourceDiff, InsertWarning[], boolean]>): the updated entities and relations, source diff, warnings, and whether stale facts were kept because the graph may not finish the version.
  */
 async function finishSourceReplacement(
@@ -613,6 +613,7 @@ async function finishSourceReplacement(
     entities: Entity[];
     relations: Relation[];
     stated: ReadonlySet<string>;
+    starts: ReadonlyMap<string, Date | null>;
     base_evidence: readonly Evidence[];
     default_event_time: Date | null | undefined;
     created_at: Date;
@@ -655,7 +656,7 @@ async function finishSourceReplacement(
           args.created_at,
           args.restates,
           args.was_current,
-          args.stated,
+          args.starts,
         );
   let written = args.entities;
   let relations =
@@ -1081,6 +1082,7 @@ export class Insert {
           entities,
           relations,
           stated,
+          starts: ops.statedStarts(resolved.preferences, start ?? null),
           base_evidence: baseEvidence,
           default_event_time: source.default_event_time,
           created_at: createdAt,
