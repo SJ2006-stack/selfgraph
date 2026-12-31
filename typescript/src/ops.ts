@@ -6572,6 +6572,16 @@ export async function upsertRelations(
         (named === null || toIso(effective) === toIso(prev.invalidated_at))
       )
         reassert = false;
+      let hand: Relation | null = null;
+      if (reassert && options.contradiction === "supersede" && prev.invalidated_by && !bySource(prev.invalidated_by)) {
+        const history = await typedEdgeVersions(runner, ns, rid, isRelationType);
+        hand = scheduledExplicitEnd(history.map(relationOf));
+        if (hand !== null && epochMicros(effective) >= epochMicros(hand.invalidated_at!)) hand = null;
+      }
+      if (hand !== null) {
+        reassert = false;
+        moved.add(rid);
+      }
       if (
         eventTime != null &&
         toIso(prev.event_time) !== toIso(eventTime) &&
@@ -6606,6 +6616,15 @@ export async function upsertRelations(
           invalidated_known_at: live ? null : prev.invalidated_known_at,
           invalidated_reason: live ? null : prev.invalidated_reason,
         });
+        if (hand !== null) {
+          props = {
+            ...props,
+            invalidated_at: toIso(hand.invalidated_at),
+            invalidated_by: null,
+            invalidated_known_at: toIso(hand.invalidated_known_at),
+            invalidated_reason: null,
+          };
+        }
       }
       edge = { ...edge, props };
     }

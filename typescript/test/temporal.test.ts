@@ -2758,6 +2758,21 @@ function suite(spec: StoreSpec): void {
     }
   });
 
+  it("keeps an end set by hand that a displacement wrote over", async () => {
+    for (const [end, later] of [
+      ["2024-01-01", []],
+      ["2095-01-01", ["globex"]],
+    ] as const) {
+      const { g, worksAt, employers } = await limitedJobs();
+      const globex = await worksAt("globex", 2005);
+      await g.relations.end(globex, { at: end });
+      await worksAt("acme", 2012);
+      await worksAt("globex", 2015);
+
+      expect(await employers(2007, 2013, 2017, 2040, 2100)).toEqual([["globex"], ["acme"], ["globex"], later, []]);
+    }
+  });
+
   it("keeps an end set by hand past its rival and stops two ended jobs overlapping", async () => {
     const first = await limitedJobs();
     const acme = await first.worksAt("acme", 2010);

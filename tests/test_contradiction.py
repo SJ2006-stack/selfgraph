@@ -1383,3 +1383,14 @@ def test_an_end_set_by_hand_outlasts_the_rival_and_two_ended_jobs_do_not_overlap
 
             assert run(g.relations.list()).items == [], (remove, end)
             assert employers(2012, 2040) == [["acme"], []], (remove, end)
+
+
+def test_an_end_set_by_hand_outlasts_a_displacement_that_wrote_over_it():
+    for end, later in (("2024-01-01", []), ("2095-01-01", ["globex"])):
+        g, works_at, employers = _limited_jobs()
+        globex = works_at("globex", 2005)
+        run(g.relations.end(globex, at=end))
+        works_at("acme", 2012)
+        works_at("globex", 2015)
+
+        assert employers(2007, 2013, 2017, 2040, 2100) == [["globex"], ["acme"], ["globex"], later, []], end

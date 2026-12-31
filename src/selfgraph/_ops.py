@@ -6203,6 +6203,20 @@ async def upsert_relations(
                 and (named is None or effective == prev.invalidated_at)
             ):
                 reassert = False
+            hand = None
+            if (
+                reassert
+                and contradiction == "supersede"
+                and prev.invalidated_by
+                and not _by_source(prev.invalidated_by)
+            ):
+                history = await _typed_edge_versions(runner, ns, rid, _is_relation_type)
+                hand = _scheduled_explicit_end(map(_relation_of, history))
+                if hand is not None and effective >= cast(datetime, hand.invalidated_at):
+                    hand = None
+            if hand is not None:
+                reassert = False
+                moved[rid] = None
             if (
                 event_time is not None
                 and to_iso(prev.event_time) != to_iso(event_time)
@@ -6239,6 +6253,13 @@ async def upsert_relations(
                     invalidated_known_at=None if prev.is_current or reassert else prev.invalidated_known_at,
                     invalidated_reason=None if prev.is_current or reassert else prev.invalidated_reason,
                 )
+                if hand is not None:
+                    props.update(
+                        invalidated_at=to_iso(hand.invalidated_at),
+                        invalidated_by=None,
+                        invalidated_known_at=to_iso(hand.invalidated_known_at),
+                        invalidated_reason=None,
+                    )
             edge = {**edge, "props": props}
         if tracker is not None and props["is_current"]:
             version = _relation_of(edge)
