@@ -1328,24 +1328,58 @@ def test_versions_say_why_a_version_ended():
     assert {r.id: r.invalidated_reason for r in listed} == reasons
 
 
-@pytest.mark.parametrize("end", ["2020-01-01", "2095-01-01"])
-def test_an_ended_relation_stated_again_with_an_earlier_start_keeps_max_count(end):
+def _limited_jobs():
+    """Open a graph where a person holds one job at a time, with ways to state one and to read the employers of a year.
+
+    @return (tuple[SyncSelfGraph, Callable, Callable]): the graph, a writer of a job, and a reader of the employers.
+    """
     schema = {"relations": [{"type": "WORKS_AT", "from": {"max_count": 1}}]}
     g = fresh_graph("contra", schema=schema, contradiction="supersede")
     for name, kind in (("Ann", "Person"), ("Acme", "Company"), ("Globex", "Company")):
         run(g.entities.create(name, kind))
 
-    def works_at(company, year):
-        job = {"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": company, "event_time": f"{year}-01-01"}
-        return run(g.insert.facts({"relations": [job]})).relations[0].id
+    def works_at(company, year, source_id=None):
+        to_entity = f"company:{company}"
+        job = {"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": to_entity, "event_time": f"{year}-01-01"}
+        return run(g.insert.facts({"relations": [job]}, source_id=source_id)).relations[0].id
 
-    works_at("company:acme", 2010)
-    globex = works_at("company:globex", 2015)
-    if end:
+    def employers(*years):
+        return [
+            [r.to_entity.removeprefix("company:") for r in run(g.relations.list(as_of=f"{year}-06-01")).items]
+            for year in years
+        ]
+
+    return g, works_at, employers
+
+
+def test_an_ended_relation_stated_again_with_an_earlier_start_keeps_max_count():
+    for end in ("2020-01-01", "2095-01-01"):
+        g, works_at, employers = _limited_jobs()
+        works_at("acme", 2010)
+        globex = works_at("globex", 2015)
         run(g.relations.end(globex, at=end))
-    works_at("company:globex", 2005)
+        works_at("globex", 2005)
 
-    def employers(year):
-        return [r.to_entity for r in run(g.relations.list(as_of=f"{year}-06-01")).items]
+        assert employers(2007, 2012, 2022) == [["globex"], ["acme"], ["acme"]], end
 
-    assert [employers(year) for year in (2007, 2012, 2022)] == [["company:globex"], ["company:acme"], ["company:acme"]]
+
+def test_an_end_set_by_hand_outlasts_the_rival_and_two_ended_jobs_do_not_overlap():
+    g, works_at, employers = _limited_jobs()
+    acme = works_at("acme", 2010)
+    run(g.relations.end(acme, at="2012-01-01"))
+    globex = works_at("globex", 2015)
+    run(g.relations.end(globex, at="2020-01-01"))
+    works_at("globex", 2005)
+
+    assert employers(2007, 2011, 2013) == [["globex"], ["acme"], []]
+
+    for remove in ("delete", "erase"):
+        for end in ("2020-01-01", None):
+            g, works_at, employers = _limited_jobs()
+            acme = works_at("acme", 2010)
+            run(g.relations.end(acme, **({"at": end} if end else {})))
+            rival = works_at("globex", 2015, "rival")
+            run(g.relations.delete(rival) if remove == "delete" else g.sources.erase("rival"))
+
+            assert run(g.relations.list()).items == [], (remove, end)
+            assert employers(2012, 2040) == [["acme"], []], (remove, end)

@@ -4879,7 +4879,7 @@ function scheduledExplicitEnd(versions: readonly Relation[]): Relation | null {
       const newer = epochMicros(effectiveTime(ordered[index - 1]!));
       if (newer >= epochMicros(end) && newer !== epochMicros(effectiveTime(version))) break;
     }
-    if (version.invalidated_by === null && known !== null && epochMicros(end) > epochMicros(known)) {
+    if (version.invalidated_by === null && known !== null) {
       if (explicit !== null && epochMicros(explicit.invalidated_at!) !== epochMicros(end)) break;
       explicit = version;
     }
@@ -5352,6 +5352,25 @@ export class Contradictions {
     if (!this.order.has(rid)) this.order.set(rid, this.order.size + 1);
     for (const [slot] of slots) this.seat(slot, rid, [...rank, restored ? 0 : this.order.get(rid)!], effective);
     return warnings;
+  }
+
+  /**
+   * Check again the limits at the endpoints of an ended relation stated with an earlier start.
+   *
+   * @param version (Relation): the written version.
+   * @param moved (ReadonlySet<string>): the ids this write gave another start.
+   */
+  restate(version: Relation, moved: ReadonlySet<string>): void {
+    if (version.is_current || !moved.has(version.id)) return;
+    const rank: Rank = [...this.rank(version), epochMicros(version.created_at)];
+    for (const [slot, limit] of capSlots(this.caps, version.type, version.from_entity, version.to_entity)) {
+      const key = JSON.stringify(slot);
+      const held = this.past.get(key);
+      if (this.mode === "supersede" && held?.has(version.id)) {
+        held.set(version.id, rank);
+        this.dirty.set(key, limit);
+      }
+    }
   }
 
   /**
@@ -6517,6 +6536,7 @@ export async function upsertRelations(
         ),
       );
     }
+    tracker?.restate(relationOf(edge), moved);
     if (write) writes.set(JSON.stringify([rid, props.revision]), [rid, props]);
     current.set(rid, edge);
     out.push([rid, props.revision as number, relationOf(edge)]);

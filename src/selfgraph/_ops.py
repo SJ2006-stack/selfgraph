@@ -4758,7 +4758,7 @@ def _scheduled_explicit_end(versions: Iterable[Relation]) -> Relation | None:
             and effective_time(ordered[index - 1]) != effective_time(version)
         ):
             break
-        if version.invalidated_by is None and known is not None and end > known:
+        if version.invalidated_by is None and known is not None:
             if explicit is not None and explicit.invalidated_at != end:
                 break
             explicit = version
@@ -5134,6 +5134,19 @@ class Contradictions:
         for key, _ in slots:
             self._seat(key, rid, (*rank, 0 if restored else order))
         return warnings
+
+    def restate(self, version: Relation) -> None:
+        """Check again the limits at the endpoints of an ended relation stated with an earlier start.
+
+        @param version (Relation): the new version, which stays retired.
+        @return (None): nothing.
+        """
+        rank = (*self.rank(version), _micros(version.created_at))
+        for key, limit in _cap_slots(self._caps, version.type, version.from_entity, version.to_entity):
+            held = self._past.get(key, {})
+            if self._mode == "supersede" and version.id in held:
+                held[version.id] = rank
+                self._dirty[key] = limit
 
     def settle(self) -> tuple[dict[str, tuple[str, datetime]], list[InsertWarning]]:
         """Retire the oldest current relations beyond max_count at every endpoint a supersede-mode write touched.
@@ -6154,6 +6167,8 @@ async def upsert_relations(
             )
             if warnings is not None:
                 warnings.extend(found)
+        elif tracker is not None and edge is not current.get(rid) and rid in moved:
+            tracker.restate(_relation_of(edge))
         if write:
             writes[(rid, props["revision"])] = props
         current[rid] = edge
