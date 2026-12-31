@@ -2095,6 +2095,7 @@ function suite(spec: StoreSpec): void {
         ["same", b, "11-01"],
       ];
 
+      expect(await stancesAfter(six.slice(0, 3))).toEqual([a]);
       expect(await stancesAfter(six)).toEqual([a]);
       expect(await stancesAfter(four)).toEqual([b]);
     }

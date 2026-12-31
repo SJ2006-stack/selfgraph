@@ -3023,5 +3023,6 @@ def test_a_stance_its_source_withdrew_no_longer_holds_back_the_opposite_one():
         six += [("t4", b, "12-15"), ("t1", a, "11-01"), ("t6", a, "12-15")]
         four = [("same", a, "12-15"), ("same", b, "12-15"), ("same", a, "11-01"), ("same", b, "11-01")]
 
+        assert stances_after(six[:3]) == [a]
         assert stances_after(six) == [a]
         assert stances_after(four) == [b]
