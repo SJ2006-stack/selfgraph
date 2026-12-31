@@ -1390,7 +1390,20 @@ def test_an_end_set_by_hand_outlasts_a_displacement_that_wrote_over_it():
         g, works_at, employers = _limited_jobs()
         globex = works_at("globex", 2005)
         run(g.relations.end(globex, at=end))
-        works_at("acme", 2012)
+        acme = works_at("acme", 2012)
         works_at("globex", 2015)
 
         assert employers(2007, 2013, 2017, 2040, 2100) == [["globex"], ["acme"], ["globex"], later, []], end
+        stored = [(str(v.event_time)[:4], str(v.invalidated_at)[:4]) for v in run(g.relations.versions(acme))]
+        assert stored == [("2012", "2015")], end
+
+
+def test_a_relation_ended_by_hand_and_stated_again_on_the_day_of_its_rival_wins():
+    g, works_at, employers = _limited_jobs()
+    globex = works_at("globex", 2005)
+    run(g.relations.end(globex, at="2095-01-01"))
+    acme = works_at("acme", 2008)
+    works_at("globex", 2008)
+
+    assert employers(2006, 2009, 2040, 2100) == [["globex"], ["globex"], ["globex"], []]
+    assert [str(v.invalidated_at)[:4] for v in run(g.relations.versions(acme))] == ["2008"]

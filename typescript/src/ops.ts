@@ -5142,7 +5142,7 @@ type Rank = readonly number[];
  */
 const rankOf = (rel: Relation, restored: boolean, written: Date): Rank => [
   epochMicros(effectiveTime(rel)),
-  rel.is_current || restored ? epochMicros(written) : Number.NEGATIVE_INFINITY,
+  rel.is_current || restored || rel.invalidated_by === null ? epochMicros(written) : Number.NEGATIVE_INFINITY,
 ];
 
 /**
@@ -5665,6 +5665,7 @@ export class Contradictions {
   restate(version: Relation, moved: ReadonlySet<string>): void {
     if (version.is_current || version.invalidated_by !== null || !moved.has(version.id)) return;
     const rank: Rank = [...this.rank(version), epochMicros(version.created_at)];
+    this.times.set(version.id, effectiveTime(version));
     for (const [slot, limit] of capSlots(this.caps, version.type, version.from_entity, version.to_entity)) {
       const key = JSON.stringify(slot);
       const held = this.past.get(key);

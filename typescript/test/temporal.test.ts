@@ -2766,11 +2766,26 @@ function suite(spec: StoreSpec): void {
       const { g, worksAt, employers } = await limitedJobs();
       const globex = await worksAt("globex", 2005);
       await g.relations.end(globex, { at: end });
-      await worksAt("acme", 2012);
+      const acme = await worksAt("acme", 2012);
       await worksAt("globex", 2015);
 
       expect(await employers(2007, 2013, 2017, 2040, 2100)).toEqual([["globex"], ["acme"], ["globex"], later, []]);
+      const stored = await g.relations.versions(acme);
+      expect(stored.map((v) => [v.event_time?.getUTCFullYear(), v.invalidated_at?.getUTCFullYear()])).toEqual([
+        [2012, 2015],
+      ]);
     }
+  });
+
+  it("lets a relation ended by hand win over a rival stated again on the same day", async () => {
+    const { g, worksAt, employers } = await limitedJobs();
+    const globex = await worksAt("globex", 2005);
+    await g.relations.end(globex, { at: "2095-01-01" });
+    const acme = await worksAt("acme", 2008);
+    await worksAt("globex", 2008);
+
+    expect(await employers(2006, 2009, 2040, 2100)).toEqual([["globex"], ["globex"], ["globex"], []]);
+    expect((await g.relations.versions(acme)).map((v) => v.invalidated_at?.getUTCFullYear())).toEqual([2008]);
   });
 
   it("keeps an end set by hand past its rival and stops two ended jobs overlapping", async () => {

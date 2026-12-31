@@ -5104,7 +5104,7 @@ class Contradictions:
         found = [v for v in self._versions.get(version.id, ()) if v.revision < version.revision] + [version]
         self._versions[version.id] = found
         self._starts[version.id] = _run_start(found)
-        written = version.is_current or restored
+        written = version.is_current or restored or version.invalidated_by is None
         when = min(aware(v.created_at) for v in found) if restored else aware(version.created_at)
         if version.is_current:
             self._ended.pop(version.id, None)
