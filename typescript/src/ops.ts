@@ -12284,14 +12284,22 @@ export async function requirePreferenceIdentities(
  * @param ns (string): the namespace.
  * @param pref (Preference): the retired preference.
  * @param sourceId (string | null): the source of an undated statement written after the retirement, or null.
- * @return (boolean): true when the source never stated it before, or the preference that retired it was deleted.
+ * @return (boolean): true when the source never stated it before, or the preference that retired it was deleted or was withdrawn by its source from no later than that retirement.
  */
 async function standsAgain(runner: Runner, ns: string, pref: Preference, sourceId: string | null): Promise<boolean> {
   if (sourceId !== null) {
     const equals = { target_id: pref.id, source_id: sourceId };
     if (!(await runner.matchNodes(ns, L_EVIDENCE, { equals, limit: 1 })).length) return true;
   }
-  return pref.invalidated_by != null && !(await preferenceExists(runner, ns, pref.invalidated_by));
+  const by = pref.invalidated_by;
+  if (by == null) return false;
+  const edges = (await relationVersions(runner, ns, [by], "preference")).get(by);
+  if (!edges) return true;
+  const rival = preferenceOf(newestEdge(edges)!);
+  if (rival.is_current || !bySource(rival.invalidated_by)) return false;
+  const { invalidated_at: withdrawn } = rival;
+  const { invalidated_at: ended } = pref;
+  return withdrawn != null && ended != null && epochMicros(withdrawn) <= epochMicros(ended);
 }
 
 /**

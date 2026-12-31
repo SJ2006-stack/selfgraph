@@ -2060,6 +2060,46 @@ function suite(spec: StoreSpec): void {
     }
   });
 
+  it("lets a stance stand once its source withdrew the opposite one", async () => {
+    type Save = readonly [string, "preference" | "disinterest", string];
+    const stancesAfter = async (saves: readonly Save[]) => {
+      const g = open();
+      for (const [text, stance, when] of saves) {
+        const pref = { subject_entity: "person:ann", key: "editor", value_entity: "tool:vim", stance };
+        const entities = [
+          { type: "Person", name: "Ann" },
+          { type: "Tool", name: "vim" },
+        ];
+        const facts = { entities, preferences: [pref] };
+        await g.insert.text(text, { source_id: "note", facts, event_time: `2026-${when}`, replace_source: true });
+      }
+      return (await g.preferences.list()).items.map((p) => p.stance);
+    };
+
+    for (const [a, b] of [
+      ["preference", "disinterest"],
+      ["disinterest", "preference"],
+    ] as const) {
+      const six: Save[] = [
+        ["t1", a, "11-01"],
+        ["t2", b, "11-01"],
+        ["t1", a, "11-01"],
+        ["t4", b, "12-15"],
+        ["t1", a, "11-01"],
+        ["t6", a, "12-15"],
+      ];
+      const four: Save[] = [
+        ["same", a, "12-15"],
+        ["same", b, "12-15"],
+        ["same", a, "11-01"],
+        ["same", b, "11-01"],
+      ];
+
+      expect(await stancesAfter(six)).toEqual([a]);
+      expect(await stancesAfter(four)).toEqual([b]);
+    }
+  });
+
   it("keeps the preference when a source changes back on the same date", async () => {
     const g = open();
     const save = (

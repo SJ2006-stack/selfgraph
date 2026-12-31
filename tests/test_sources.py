@@ -3004,3 +3004,24 @@ def test_1976_erase_drops_the_merge_that_keeps_a_summary_of_a_decision():
     with pytest.raises(NotFoundError):
         run(g.entities.unmerge(merge.id))
     assert [(d.actor_entity, d.summary) for d in run(g.decisions.list()).items] == [("person:ann", None)]
+
+
+def test_a_stance_its_source_withdrew_no_longer_holds_back_the_opposite_one():
+    likes, dislikes = "preference", "disinterest"
+
+    def stances_after(saves):
+        g = fresh_graph("src")
+        for text, stance, when in saves:
+            pref = {"subject_entity": "person:ann", "key": "editor", "value_entity": "tool:vim", "stance": stance}
+            facts = {"entities": [{"type": "Person", "name": "Ann"}, {"type": "Tool", "name": "vim"}]}
+            facts["preferences"] = [pref]
+            run(g.insert.text(text, source_id="note", facts=facts, event_time=f"2026-{when}", replace_source=True))
+        return [p.stance for p in run(g.preferences.list()).items]
+
+    for a, b in ((likes, dislikes), (dislikes, likes)):
+        six = [("t1", a, "11-01"), ("t2", b, "11-01"), ("t1", a, "11-01")]
+        six += [("t4", b, "12-15"), ("t1", a, "11-01"), ("t6", a, "12-15")]
+        four = [("same", a, "12-15"), ("same", b, "12-15"), ("same", a, "11-01"), ("same", b, "11-01")]
+
+        assert stances_after(six) == [a]
+        assert stances_after(four) == [b]

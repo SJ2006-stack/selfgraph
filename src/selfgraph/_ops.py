@@ -11053,13 +11053,26 @@ async def _stands_again(runner: GraphPrimitives, ns: str, pref: Preference, sour
     @param ns (str): namespace.
     @param pref (Preference): the retired preference.
     @param source_id (str | None): the source of an undated statement written after the retirement, or None.
-    @return (bool): True when the source never stated it before, or the preference that retired it was deleted.
+    @return (bool): True when the source never stated it before, or the preference that retired it was deleted or was
+        withdrawn by its source from no later than that retirement.
     """
     if source_id is not None:
         stated = {"target_id": pref.id, "source_id": source_id}
         if not await runner.match_nodes(ns, L_EVIDENCE, equals=stated, limit=1):
             return True
-    return pref.invalidated_by is not None and not await preference_exists(runner, ns, pref.invalidated_by)
+    if pref.invalidated_by is None:
+        return False
+    edges = (await _relation_versions(runner, ns, [pref.invalidated_by], "preference")).get(pref.invalidated_by)
+    if not edges:
+        return True
+    rival = _preference_of(max(edges, key=_revision))
+    if rival.is_current or not _by_source(rival.invalidated_by):
+        return False
+    return (
+        rival.invalidated_at is not None
+        and pref.invalidated_at is not None
+        and rival.invalidated_at <= pref.invalidated_at
+    )
 
 
 async def _next_preference(
