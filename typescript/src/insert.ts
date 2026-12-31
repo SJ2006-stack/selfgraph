@@ -66,6 +66,7 @@ import {
   foldBridges,
   mergeBridges,
   mergeWarnings,
+  noteDecisionEvidence,
   planResolution,
   type Resolution,
   type ResolverMode,
@@ -683,9 +684,9 @@ async function finishSourceReplacement(
   const { source_id, source_version, base_evidence, created_at } = args;
   const spared = new Set(held);
   const kept = await ops.keepHeld(tx, ns, source_id, source_version, held, new Set(stale), base_evidence, created_at);
-  const [retired, notes, marks] =
+  const [retired, notes, marks, counted]: Awaited<ReturnType<typeof ops.replaceSource>> =
     args.fresh || withheld || (args.incomplete && args.held === null)
-      ? [[], [], []]
+      ? [[], [], [], { counts: new Map(), evidence: new Map() }]
       : await ops.replaceSource(
           tx,
           ns,
@@ -728,6 +729,10 @@ async function finishSourceReplacement(
     relations = relations.map((r) => revised.get(r.id) ?? r);
     notes.push(...certified);
     await tx.upsertNodes(ns, L_SOURCE_VERSION, marks);
+  }
+  if (args.replace) {
+    await ops.keepWitnesses(tx, ns, counted, marks);
+    await ops.refreshRevivedCounts(tx, ns, new Map(marks).get(source_version), relations, written);
   }
   const sorted = (keep: (id: string) => boolean) => [...produced].filter(keep).sort(comparePy);
   return [
@@ -1001,6 +1006,7 @@ export class Insert {
           event_time: source.default_event_time,
           incomplete,
           unfinished: tracked,
+          code_index: source.stopped !== undefined,
         });
       }
 
@@ -1121,6 +1127,7 @@ export class Insert {
       );
       await ops.recordEvidence(tx, ns, stated, baseEvidence, createdAt, given);
 
+      if (resolution !== null) noteDecisionEvidence(resolution, stated, stating);
       const merges =
         resolution === null
           ? []
@@ -1163,7 +1170,7 @@ export class Insert {
         found.splice(0, found.length, ...(await ops.recheckValueChanges(tx, ns, preferences, found)), ...notes);
       }
       await reviveResaved(tx, ns, source, sourceVersion, createdAt);
-      await ops.refreshRevivedCounts(tx, ns, before, relations);
+      await ops.refreshRevivedCounts(tx, ns, before, relations, entities);
       const left = conflicts === "off" ? "off" : "warn";
       const bridges = resolution?.bridges ?? [];
       const bridged = await mergeBridges(tx, ns, bridges, activeSchema, source.source_id, left, caps);
