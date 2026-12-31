@@ -4750,6 +4750,25 @@ def _reasserts(prev: Relation, effective: datetime) -> bool:
     return not prev.is_current and (prev.invalidated_at is None or effective >= prev.invalidated_at)
 
 
+async def _kept_hand_end(
+    runner: GraphPrimitives, ns: str, prev: Relation, effective: datetime, reopens: bool
+) -> Relation | None:
+    """Find a hand-set end that a displacement wrote over and that a write reopening the relation must keep.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param prev (Relation): the stored version.
+    @param effective (datetime): the write's effective time.
+    @param reopens (bool): whether the write would otherwise reopen the relation in supersede mode.
+    @return (Relation | None): the version ended by hand after the effective time, or None without one.
+    """
+    if not reopens or not prev.invalidated_by or _by_source(prev.invalidated_by):
+        return None
+    history = await _typed_edge_versions(runner, ns, prev.id, _is_relation_type)
+    hand = _scheduled_explicit_end(map(_relation_of, history))
+    return hand if hand is not None and effective < cast(datetime, hand.invalidated_at) else None
+
+
 def _inherited_start(prev: Relation, contradiction: str, returns: bool, created_at: datetime) -> datetime | None:
     """The event time an undated write of a stored relation keeps from it.
 
@@ -6203,17 +6222,7 @@ async def upsert_relations(
                 and (named is None or effective == prev.invalidated_at)
             ):
                 reassert = False
-            hand = None
-            if (
-                reassert
-                and contradiction == "supersede"
-                and prev.invalidated_by
-                and not _by_source(prev.invalidated_by)
-            ):
-                history = await _typed_edge_versions(runner, ns, rid, _is_relation_type)
-                hand = _scheduled_explicit_end(map(_relation_of, history))
-                if hand is not None and effective >= cast(datetime, hand.invalidated_at):
-                    hand = None
+            hand = await _kept_hand_end(runner, ns, prev, effective, reassert and contradiction == "supersede")
             if hand is not None:
                 reassert = False
                 moved[rid] = None
@@ -6227,6 +6236,7 @@ async def upsert_relations(
                 )
             ):
                 moved[rid] = None
+            ended = hand or prev
             if unchanged and not reassert:
                 write = sources != prev.source_count
                 props = {**edge["props"], "source_count": sources}
@@ -6248,18 +6258,11 @@ async def upsert_relations(
                     created_at=created_at,
                     is_current=prev.is_current or reassert,
                     source_count=sources,
-                    invalidated_at=None if prev.is_current or reassert else prev.invalidated_at,
-                    invalidated_by=None if prev.is_current or reassert else prev.invalidated_by,
-                    invalidated_known_at=None if prev.is_current or reassert else prev.invalidated_known_at,
-                    invalidated_reason=None if prev.is_current or reassert else prev.invalidated_reason,
+                    invalidated_at=None if prev.is_current or reassert else ended.invalidated_at,
+                    invalidated_by=None if prev.is_current or reassert else ended.invalidated_by,
+                    invalidated_known_at=None if prev.is_current or reassert else ended.invalidated_known_at,
+                    invalidated_reason=None if prev.is_current or reassert else ended.invalidated_reason,
                 )
-                if hand is not None:
-                    props.update(
-                        invalidated_at=to_iso(hand.invalidated_at),
-                        invalidated_by=None,
-                        invalidated_known_at=to_iso(hand.invalidated_known_at),
-                        invalidated_reason=None,
-                    )
             edge = {**edge, "props": props}
         if tracker is not None and props["is_current"]:
             version = _relation_of(edge)

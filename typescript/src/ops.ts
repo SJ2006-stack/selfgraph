@@ -4883,6 +4883,56 @@ export const effectiveTime = (version: Relation | Preference | DecisionTrace): D
   version.event_time ?? version.created_at;
 
 /**
+ * Find a hand-set end that a displacement wrote over and that a write reopening the relation must keep.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param prev (Relation): the stored version.
+ * @param effective (Date): the write's effective time.
+ * @param reopens (boolean): whether the write would otherwise reopen the relation in supersede mode.
+ * @return (Promise<Relation | null>): the version ended by hand after the effective time, or null without one.
+ */
+async function keptHandEnd(
+  runner: Runner,
+  ns: string,
+  prev: Relation,
+  effective: Date,
+  reopens: boolean,
+): Promise<Relation | null> {
+  if (!reopens || !prev.invalidated_by || bySource(prev.invalidated_by)) return null;
+  const history = await typedEdgeVersions(runner, ns, prev.id, isRelationType);
+  const hand = scheduledExplicitEnd(history.map(relationOf));
+  return hand !== null && epochMicros(effective) < epochMicros(hand.invalidated_at!) ? hand : null;
+}
+
+/**
+ * Tell whether a write moves the start of a stored relation in a way its endpoints must settle again for.
+ *
+ * @param prev (Relation): the stored version.
+ * @param eventTime (Date | null): the event time the write gives.
+ * @param effective (Date): the write's effective time.
+ * @param reassert (boolean): whether the write brings the relation back as current.
+ * @param hand (Relation | null): the hand-set end the write keeps, or null without one.
+ * @return (boolean): true when a kept end or a moved start needs the endpoints settled.
+ */
+function movesStart(
+  prev: Relation,
+  eventTime: Date | null,
+  effective: Date,
+  reassert: boolean,
+  hand: Relation | null,
+): boolean {
+  return (
+    hand !== null ||
+    (eventTime != null &&
+      toIso(prev.event_time) !== toIso(eventTime) &&
+      (prev.is_current ||
+        (!reassert && epochMicros(effective) < epochMicros(effectiveTime(prev))) ||
+        toIso(effective) === toIso(prev.invalidated_at)))
+  );
+}
+
+/**
  * Tell whether a write at an effective time brings a retired relation back as current.
  *
  * @param prev (Relation): the stored version.
@@ -6572,24 +6622,10 @@ export async function upsertRelations(
         (named === null || toIso(effective) === toIso(prev.invalidated_at))
       )
         reassert = false;
-      let hand: Relation | null = null;
-      if (reassert && options.contradiction === "supersede" && prev.invalidated_by && !bySource(prev.invalidated_by)) {
-        const history = await typedEdgeVersions(runner, ns, rid, isRelationType);
-        hand = scheduledExplicitEnd(history.map(relationOf));
-        if (hand !== null && epochMicros(effective) >= epochMicros(hand.invalidated_at!)) hand = null;
-      }
-      if (hand !== null) {
-        reassert = false;
-        moved.add(rid);
-      }
-      if (
-        eventTime != null &&
-        toIso(prev.event_time) !== toIso(eventTime) &&
-        (prev.is_current ||
-          (!reassert && epochMicros(effective) < epochMicros(effectiveTime(prev))) ||
-          toIso(effective) === toIso(prev.invalidated_at))
-      )
-        moved.add(rid);
+      const hand = await keptHandEnd(runner, ns, prev, effective, reassert && options.contradiction === "supersede");
+      reassert = reassert && hand === null;
+      if (movesStart(prev, eventTime, effective, reassert, hand)) moved.add(rid);
+      const ended = hand ?? prev;
       if (unchanged && !reassert) {
         write = sources !== prev.source_count;
         props = { ...edge.props, source_count: sources };
@@ -6611,20 +6647,11 @@ export async function upsertRelations(
           created_at: createdAt,
           is_current: live,
           source_count: sources,
-          invalidated_at: live ? null : prev.invalidated_at,
-          invalidated_by: live ? null : prev.invalidated_by,
-          invalidated_known_at: live ? null : prev.invalidated_known_at,
-          invalidated_reason: live ? null : prev.invalidated_reason,
+          invalidated_at: live ? null : ended.invalidated_at,
+          invalidated_by: live ? null : ended.invalidated_by,
+          invalidated_known_at: live ? null : ended.invalidated_known_at,
+          invalidated_reason: live ? null : ended.invalidated_reason,
         });
-        if (hand !== null) {
-          props = {
-            ...props,
-            invalidated_at: toIso(hand.invalidated_at),
-            invalidated_by: null,
-            invalidated_known_at: toIso(hand.invalidated_known_at),
-            invalidated_reason: null,
-          };
-        }
       }
       edge = { ...edge, props };
     }
