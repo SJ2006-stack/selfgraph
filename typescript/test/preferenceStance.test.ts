@@ -898,6 +898,50 @@ function suite(spec: StoreSpec) {
     expect(await g.preferences.get(liked, { as_of: "2020-01-01" })).toBeNull();
   });
 
+  it("holds one of two opposite stances at a time when they are restated across revisions", async () => {
+    const [liked, avoided] = (["preference", "disinterest"] as const).map((s) =>
+      preferenceId("team:core", s, "chat", "tool:slack"),
+    ) as [string, string];
+    const g = open();
+    const entities = [
+      { type: "Team", name: "Core" },
+      { type: "Tool", name: "Slack" },
+    ];
+    await g.insert.facts({ entities });
+    const stated = [
+      ["preference", 2018, null],
+      ["disinterest", 2022, null],
+      ["preference", 2024, null],
+      ["disinterest", 2020, 0.5],
+    ] as const;
+    for (const [stance, year, strength] of stated) {
+      const pref = { subject_entity: "team:core", key: "chat", value_entity: "tool:slack", stance, strength };
+      const facts = { preferences: [{ ...pref, event_time: `${year}-01-01` }] };
+      await g.insert.facts(facts, { source_id: `note-${stance}-${year}` });
+    }
+
+    const held = [];
+    for (const year of [2019, 2021, 2023, 2025]) {
+      for (const id of [liked, avoided]) {
+        if ((await g.preferences.get(id, { as_of: `${year}-06-01` })) !== null) held.push([year, id]);
+      }
+    }
+    expect(held).toEqual([
+      [2019, liked],
+      [2021, avoided],
+      [2023, avoided],
+      [2025, liked],
+    ]);
+
+    const said = async (valid_from: string, valid_to: string) => {
+      const { context } = await g.retrieve("what does Core think of Slack", { valid_from, valid_to });
+      return ["prefers", "avoids"].filter((word) => context.includes(`Core ${word} Slack`));
+    };
+    expect(await said("2021-01-01", "2022-01-01")).toEqual(["avoids"]);
+    expect(await said("2019-01-01", "2021-01-01")).toEqual(["prefers", "avoids"]);
+    expect(await said("2023-01-01", "2025-01-01")).toEqual(["prefers", "avoids"]);
+  });
+
   it.each([1, 2])(
     "correct revision %i keeps the opposite stance retired from the preference start",
     async (revision) => {

@@ -1003,16 +1003,17 @@ def test_many_preferences_are_written_together_as_one_at_a_time_writes_them(monk
     assert counts[0] == counts[1]
 
 
-def _state_stance(g, stance, year):
+def _state_stance(g, stance, year, strength=None):
     """Insert one stance on Core's chat tool as its own source.
 
     @param g (SyncSelfGraph): the graph.
     @param stance (str): preference or disinterest.
     @param year (int): the year it holds from.
+    @param strength (float | None): how strong it is, or None to leave it out.
     @return (InsertResult): the insert's result.
     """
     pref = {"subject_entity": "team:core", "key": "chat", "value_entity": "tool:slack", "stance": stance}
-    facts = {"preferences": [{**pref, "event_time": f"{year}-01-01"}]}
+    facts = {"preferences": [{**pref, "event_time": f"{year}-01-01", "strength": strength}]}
     return run(g.insert.facts(facts, source_id=f"note-{stance}-{year}"))
 
 
@@ -1041,3 +1042,31 @@ def test_an_opposite_stance_ends_where_the_restated_one_starts():
         _state_stance(g, stance, year)
     assert [p.id for p in run(g.preferences.list()).items] == [avoided]
     assert run(g.preferences.get(liked, as_of="2020-01-01")) is None
+
+
+def test_opposite_stances_restated_across_revisions_hold_one_at_a_time():
+    liked, avoided = (preference_id("team:core", s, "chat", "tool:slack") for s in ("preference", "disinterest"))
+    team = {"entities": [{"type": "Team", "name": "Core"}, {"type": "Tool", "name": "Slack"}]}
+    g = fresh_graph("prefs")
+    run(g.insert.facts(team))
+    for stance, year in (("preference", 2018), ("disinterest", 2022), ("preference", 2024)):
+        _state_stance(g, stance, year)
+    _state_stance(g, "disinterest", 2020, 0.5)
+
+    def held(**read):
+        return [p for p in (liked, avoided) if run(g.preferences.get(p, **read)) is not None]
+
+    assert [held(as_of=f"{year}-06-01") for year in (2019, 2021, 2023, 2025)] == [
+        [liked],
+        [avoided],
+        [avoided],
+        [liked],
+    ]
+
+    def said(start, end):
+        found = run(g.retrieve("what does Core think of Slack", valid_from=start, valid_to=end)).context
+        return [word for word in ("prefers", "avoids") if f"Core {word} Slack" in found]
+
+    assert said("2021-01-01", "2022-01-01") == ["avoids"]
+    assert said("2019-01-01", "2021-01-01") == ["prefers", "avoids"]
+    assert said("2023-01-01", "2025-01-01") == ["prefers", "avoids"]
