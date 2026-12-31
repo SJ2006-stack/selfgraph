@@ -846,32 +846,56 @@ function suite(spec: StoreSpec) {
   });
 
   it("ends an opposite stance where the restated one starts", async () => {
+    const entities = [
+      { type: "Team", name: "Core" },
+      { type: "Tool", name: "Slack" },
+    ];
+    const [liked, avoided] = (["preference", "disinterest"] as const).map((s) =>
+      preferenceId("team:core", s, "chat", "tool:slack"),
+    ) as [string, string];
+    const state = (g: SelfGraph, stance: "preference" | "disinterest", year: number) => {
+      const pref = { subject_entity: "team:core", key: "chat", value_entity: "tool:slack", stance };
+      const facts = { preferences: [{ ...pref, event_time: `${year}-01-01` }] };
+      return g.insert.facts(facts, { source_id: `note-${stance}-${year}` });
+    };
+    const ids = async (g: SelfGraph) => (await g.preferences.list()).items.map((p) => p.id);
+
     for (const order of [
       [2018, 2022, 2020],
       [2020, 2022, 2018],
       [2022, 2018, 2020],
+      [2018, 2022, 2018],
     ]) {
       const g = open();
-      await g.insert.facts({
-        entities: [
-          { type: "Team", name: "Core" },
-          { type: "Tool", name: "Slack" },
-        ],
-      });
-      for (const year of order) {
-        const stance = year === 2018 ? "preference" : "disinterest";
-        const pref = { subject_entity: "team:core", key: "chat", value_entity: "tool:slack", stance } as const;
-        await g.insert.facts(
-          { preferences: [{ ...pref, event_time: `${year}-01-01` }] },
-          { source_id: `note-${year}` },
-        );
+      await g.insert.facts({ entities });
+      const written = [];
+      for (const [index, year] of order.entries()) {
+        const stance = year === 2018 && order.indexOf(year) === index ? "preference" : "disinterest";
+        written.push((await state(g, stance, year)).created_at);
       }
 
-      const { context } = await g.retrieve("what does Core think of Slack", { as_of: "2021-01-01" });
-
+      const read = { as_of: "2021-01-01" };
+      const { context } = await g.retrieve("what does Core think of Slack", read);
       expect(context).toContain("Core avoids Slack");
       expect(context).not.toContain("Core prefers Slack");
+      expect(await g.preferences.get(avoided, read)).not.toBeNull();
+      expect(await g.preferences.get(liked, read)).toBeNull();
+      if (order.join() === "2018,2022,2020") {
+        expect(await g.preferences.get(liked, { ...read, known_at: written[1] })).not.toBeNull();
+      }
     }
+
+    const g = open();
+    await g.insert.facts({ entities });
+    const last: Array<["preference" | "disinterest", number]> = [
+      ["disinterest", 2022],
+      ["preference", 2018],
+      ["disinterest", 2019],
+      ["preference", 2021],
+    ];
+    for (const [stance, year] of last) await state(g, stance, year);
+    expect(await ids(g)).toEqual([avoided]);
+    expect(await g.preferences.get(liked, { as_of: "2020-01-01" })).toBeNull();
   });
 
   it.each([1, 2])(

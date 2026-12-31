@@ -7398,6 +7398,38 @@ def _pick_as_of(edges: list[dict], decode: Callable[[dict], Any], as_of: AsOf, r
     return picked
 
 
+async def _stances_as_of(runner: GraphPrimitives, ns: str, edges: list[dict], as_of: AsOf) -> list[Preference]:
+    """Pick the preferences valid at a point in time, without one whose opposite stance that retired it is valid then.
+
+    A later statement can move the start of a stance back past the end it gave the opposite one, which keeps that end.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param edges (list[dict]): every version of the preferences to pick from.
+    @param as_of (AsOf): the valid time, and the time the graph knew it by.
+    @return (list[Preference]): the preferences valid at as_of, in read order.
+    """
+    picked = _pick_as_of(edges, _preference_of, as_of)
+    if as_of.window is not None:
+        return picked
+    versions: dict[str, list[Preference]] = {}
+    for edge in edges:
+        versions.setdefault(edge["props"]["id"], []).append(_preference_of(edge))
+    retirers = {}
+    for pref in picked:
+        known = [_as_known(v, as_of.known) for v in versions[pref.id] if _known_by(v.created_at, as_of.known)]
+        retirement = _known_retirement(sorted(known, key=lambda v: v.revision), pref, as_of.known)
+        if retirement is not None:
+            retirers[pref.id] = retirement.invalidated_by
+    shown = {pref.id for pref in picked}
+    unread = sorted({rid for rid in retirers.values() if rid is not None and rid not in versions})
+    if unread:
+        found = await _relation_versions(runner, ns, unread, "preference")
+        rest = [edge for group in found.values() for edge in group]
+        shown |= {pref.id for pref in _pick_as_of(rest, _preference_of, as_of)}
+    return [pref for pref in picked if retirers.get(pref.id) not in shown]
+
+
 def _retired_as_of(versions: list[_Version], as_of: AsOf) -> _Version | None:
     """The effective version, or newest known if none started, with its first known retirement at or after it.
 
@@ -7650,7 +7682,7 @@ async def preferences_as_of(runner: GraphPrimitives, ns: str, as_of: AsOf | None
         return with_scheduled(await _paged(fetch, page=_BATCH), as_of, Preference)
     fetch = partial(runner.match_edges, ns, from_label=L_PROFILE, to_label=None)
     edges = [e for e in await _paged(fetch) if _is_preference_type(e["type"])]
-    return _pick_as_of(edges, _preference_of, asked)
+    return await _stances_as_of(runner, ns, edges, asked)
 
 
 async def delete_relation(
@@ -10252,7 +10284,10 @@ async def get_preference(runner: GraphPrimitives, ns: str, pid: str, at: AsOf | 
     """
     _ids._require_str("preference id", pid, "id")
     if at is not None and (at.scheduled is None or pid in at.scheduled):
-        return version_as_of(map(_preference_of, await _typed_edge_versions(runner, ns, pid, _is_preference_type)), at)
+        edges = await _typed_edge_versions(runner, ns, pid, _is_preference_type)
+        if at.scheduled is not None:
+            return version_as_of(map(_preference_of, edges), at)
+        return next(iter(await _stances_as_of(runner, ns, edges, at)), None)
     edge = await runner.get_current_edge(ns, pid)
     if edge is None or not _is_preference_type(edge["type"]):
         return None
@@ -10776,7 +10811,6 @@ async def _write_preference_batch(
     retired: list[tuple[str, str, str, dict]] = []
     rows: list[tuple[str, str, str, dict]] = []
     fresh: dict[str, dict] = {}
-    earlier: list[str] = []
     for pid, pref in kept.items():
         edges = versions.get(pid, [])
         base, props = await _next_preference(
@@ -10800,8 +10834,6 @@ async def _write_preference_batch(
         if base is not None and base.is_current:
             retired.append((*ends, {**max(edges, key=_revision)["props"], "is_current": False}))
             rows.append((*ends, props))
-            if effective_time(stored[pid]) < effective_time(base):
-                earlier.append(pid)
         else:
             fresh[pid] = props
     rivals = await _key_rivals(runner, ns, [stored[pid] for pid in fresh] if settle else [])
@@ -10824,37 +10856,7 @@ async def _write_preference_batch(
         await _precheck_edges(runner, ns, L_PROFILE, L_ENTITY, [*retired, *rows])
         await schedule(runner, ns, [props for *_, props in rows])
         await runner.create_edges(ns, L_PROFILE, L_ENTITY, [*retired, *rows])
-    if settle:
-        earlier += [p.invalidated_by for pid, p in stored.items() if pid in fresh and p.invalidated_by is not None]
-        if earlier:
-            await _end_superseded(runner, ns, sorted(set(earlier)), stored)
     return stored
-
-
-async def _end_superseded(runner: GraphPrimitives, ns: str, retirers: list[str], stored: dict[str, Preference]) -> None:
-    """End each opposite stance a preference retired where that preference's current stretch began, when the start
-    moved back past the end it was given.
-
-    @param runner (GraphPrimitives): graph runner.
-    @param ns (str): namespace.
-    @param retirers (list[str]): the ids of the preferences whose start moved earlier or that retired a new one.
-    @param stored (dict[str, Preference]): the written versions by id, updated in place.
-    @return (None): nothing.
-    """
-    for edges in (await _relation_versions(runner, ns, retirers, "preference")).values():
-        if not max(edges, key=_revision)["props"]["is_current"]:
-            continue
-        start = _run_start(map(_preference_of, edges))
-        for edge in await _stale_stances(runner, ns, edges):
-            old = _preference_of(edge)
-            if old.invalidated_at is None or not effective_time(old) < start < old.invalidated_at:
-                continue
-            stamp = to_iso(start)
-            await schedule(runner, ns, [{"id": old.id, "invalidated_at": stamp}])
-            row = (edge["type"], edge["from_id"], edge["to_id"], {**edge["props"], "invalidated_at": stamp})
-            await runner.create_edges(ns, L_PROFILE, L_ENTITY, [row])
-            if old.id in stored:
-                stored[old.id] = stored[old.id].model_copy(update={"invalidated_at": start})
 
 
 async def create_preference(
@@ -11123,7 +11125,7 @@ async def list_preferences(
         return await _scheduled_page(fetch, _preference_of, at, Preference, keep, skip=skip, limit=limit, after=after)
     if at is not None:
         edges = [e for e in await _paged(fetch, page=_BATCH) if _is_preference_type(e["type"])]
-        return _pick_as_of(edges, _preference_of, at)[skip : skip + limit]
+        return (await _stances_as_of(runner, ns, edges, at))[skip : skip + limit]
     return [_preference_of(r) for r in await fetch(skip=skip, limit=limit)]
 
 

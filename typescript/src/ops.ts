@@ -7583,6 +7583,44 @@ export function versionAsOf<T extends Relation | Preference>(versions: Iterable<
 }
 
 /**
+ * Pick the preferences valid at a point in time, without one whose opposite stance that retired it is valid then.
+ *
+ * A later statement can move the start of a stance back past the end it gave the opposite one, which keeps that end.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param edges (readonly EdgeRow[]): every version of the preferences to pick from.
+ * @param asOf (AsOf): the valid time, and the time the graph knew it by.
+ * @return (Promise<Preference[]>): the preferences valid at asOf, in read order.
+ */
+async function stancesAsOf(runner: Runner, ns: string, edges: readonly EdgeRow[], asOf: AsOf): Promise<Preference[]> {
+  const picked = pickAsOf(edges, preferenceOf, asOf);
+  if (asOf.window != null) return picked;
+  const versions = new Map<string, Preference[]>();
+  for (const pref of edges.map(preferenceOf)) versions.set(pref.id, [...(versions.get(pref.id) ?? []), pref]);
+  const retirers = new Map<string, string>();
+  for (const pref of picked) {
+    const known = versions
+      .get(pref.id)!
+      .filter((v) => knownBy(v.created_at, asOf.known))
+      .map((v) => asKnown(v, asOf.known));
+    const by = knownRetirement(
+      known.sort((a, b) => a.revision - b.revision),
+      pref,
+      asOf.known,
+    )?.invalidated_by;
+    if (by != null) retirers.set(pref.id, by);
+  }
+  const shown = new Set(picked.map((p) => p.id));
+  const unread = [...new Set([...retirers.values()].filter((id) => !versions.has(id)))].sort(comparePy);
+  if (unread.length) {
+    const rest = [...(await relationVersions(runner, ns, unread, "preference")).values()].flat();
+    for (const pref of pickAsOf(rest, preferenceOf, asOf)) shown.add(pref.id);
+  }
+  return picked.filter((pref) => !shown.has(retirers.get(pref.id)!));
+}
+
+/**
  * Group edge versions by id in read order and keep the version of each valid at a point in time.
  *
  * @param edges (readonly EdgeRow[]): the edge versions.
@@ -8244,7 +8282,7 @@ export async function preferencesAsOf(runner: Runner, ns: string, asOf: AsOf | n
   const edges = (await allEdges(runner, ns, { from_label: L_PROFILE, to_label: null }, PAGE)).filter((e) =>
     isPreferenceType(e.type),
   );
-  return pickAsOf(edges, preferenceOf, asked);
+  return stancesAsOf(runner, ns, edges, asked);
 }
 
 /**
@@ -11339,8 +11377,11 @@ export async function getPreference(
   at: AsOf | null = null,
 ): Promise<Preference | null> {
   requireStr("preference id", pid, "id");
-  if (at !== null && (!at.scheduled || at.scheduled.has(pid)))
-    return versionAsOf((await typedEdgeVersions(runner, ns, pid, isPreferenceType)).map(preferenceOf), at);
+  if (at !== null && (!at.scheduled || at.scheduled.has(pid))) {
+    const edges = await typedEdgeVersions(runner, ns, pid, isPreferenceType);
+    if (at.scheduled) return versionAsOf(edges.map(preferenceOf), at);
+    return (await stancesAsOf(runner, ns, edges, at))[0] ?? null;
+  }
   const edge = await runner.getCurrentEdge(ns, pid);
   return edge === null || !isPreferenceType(edge.type) ? null : preferenceOf(edge);
 }
@@ -11887,7 +11928,6 @@ async function writePreferenceBatch(
   const retired: EdgeWrite[] = [];
   const rows: EdgeWrite[] = [];
   const fresh = new Map<string, Props>();
-  const earlier: string[] = [];
   const write = (p: Preference, props: Props): EdgeWrite => [
     preferenceEdgeType(p.stance),
     p.profile_id,
@@ -11919,7 +11959,6 @@ async function writePreferenceBatch(
     if (base?.is_current) {
       retired.push(write(next, { ...newestEdge(edges)!.props, is_current: false }));
       rows.push(write(next, props));
-      if (epochMicros(effectiveTime(next)) < epochMicros(effectiveTime(base))) earlier.push(pid);
     } else fresh.set(pid, props);
   }
   const rivals = await keyRivals(runner, ns, settle ? [...fresh.keys()].map((pid) => stored.get(pid)!) : []);
@@ -11948,45 +11987,7 @@ async function writePreferenceBatch(
     );
     await runner.createEdges(ns, L_PROFILE, L_ENTITY, [...retired, ...rows]);
   }
-  if (settle) {
-    for (const [pid, pref] of stored) if (fresh.has(pid) && pref.invalidated_by) earlier.push(pref.invalidated_by);
-    if (earlier.length) await endSuperseded(runner, ns, [...new Set(earlier)].sort(), stored);
-  }
   return stored;
-}
-
-/**
- * End each opposite stance a preference retired where that preference's current stretch began, when the start moved
- * back past the end it was given.
- *
- * @param runner (Runner): the graph runner.
- * @param ns (string): the namespace.
- * @param retirers (string[]): the ids of the preferences whose start moved earlier or that retired a new one.
- * @param stored (Map<string, Preference>): the written versions by id, updated in place.
- */
-async function endSuperseded(
-  runner: Runner,
-  ns: string,
-  retirers: string[],
-  stored: Map<string, Preference>,
-): Promise<void> {
-  for (const edges of (await relationVersions(runner, ns, retirers, "preference")).values()) {
-    if (!newestEdge(edges)!.props.is_current) continue;
-    const start = runStart(edges.map(preferenceOf));
-    for (const edge of await staleStances(runner, ns, edges)) {
-      const old = preferenceOf(edge);
-      const end = old.invalidated_at;
-      if (end == null || !(epochMicros(effectiveTime(old)) < epochMicros(start))) continue;
-      if (!(epochMicros(start) < epochMicros(end))) continue;
-      const stamp = toIso(start);
-      await schedule(runner, ns, [{ id: old.id, invalidated_at: stamp }]);
-      await runner.createEdges(ns, L_PROFILE, L_ENTITY, [
-        [edge.type, edge.from_id, edge.to_id, { ...edge.props, invalidated_at: stamp }],
-      ]);
-      const written = stored.get(old.id);
-      if (written) stored.set(old.id, { ...written, invalidated_at: start });
-    }
-  }
 }
 
 export interface CreatePreferenceArgs {
@@ -12239,7 +12240,7 @@ export async function listPreferences(
   }
   if (args.at) {
     const edges = (await allEdges(runner, ns, filter)).filter((e) => isPreferenceType(e.type));
-    return pickAsOf(edges, preferenceOf, args.at).slice(args.skip, args.skip + args.limit);
+    return (await stancesAsOf(runner, ns, edges, args.at)).slice(args.skip, args.skip + args.limit);
   }
   return (await runner.matchEdges(ns, { ...filter, skip: args.skip, limit: args.limit })).map(preferenceOf);
 }
