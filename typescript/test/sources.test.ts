@@ -2060,6 +2060,58 @@ function suite(spec: StoreSpec): void {
     }
   });
 
+  it("leaves the stance a source states after replacing itself with earlier text", async () => {
+    type Stance = "preference" | "disinterest";
+    type Save = readonly [string, Stance, string, { dated?: string; times?: number; keeps?: boolean }?];
+    const saved = async (saves: readonly Save[]) => {
+      const g = open();
+      let returned: [string, boolean][] = [];
+      for (const [text, stance, when, options = {}] of saves) {
+        const pref = { subject_entity: "person:ann", key: "editor", value_entity: "tool:vim", stance };
+        const stated = options.dated ? { ...pref, event_time: `2026-${options.dated}` } : pref;
+        const entities = [
+          { type: "Person", name: "Ann" },
+          { type: "Tool", name: "vim" },
+        ];
+        const preferences = Array.from({ length: options.times ?? 1 }, () => ({ ...stated }));
+        const result = await g.insert.text(text, {
+          source_id: "note",
+          facts: { entities, preferences },
+          event_time: `2026-${when}`,
+          replace_source: !options.keeps,
+        });
+        returned = result.preferences.map((p) => [p.stance, p.is_current]);
+      }
+      return [returned, (await g.preferences.list()).items.map((p) => p.stance)];
+    };
+    const [likes, dislikes] = ["preference", "disinterest"] as const;
+
+    const five: Save[] = [
+      ["preference", likes, "12-15"],
+      ["disinterest", dislikes, "12-15"],
+      ["c", likes, "11-01"],
+      ["preference", likes, "12-15"],
+      ["a", dislikes, "12-01"],
+    ];
+    const four: Save[] = [
+      ["t", likes, "12-15"],
+      ["t", dislikes, "11-01"],
+      ["t", dislikes, "12-15"],
+      ["t", likes, "11-01"],
+    ];
+    const returned: Save[] = [
+      ["t4", dislikes, "12-15", { times: 2 }],
+      ["t1", likes, "12-15", { keeps: true }],
+      ["t3", likes, "11-01", { dated: "11-01" }],
+      ["t4", dislikes, "11-01"],
+      ["same", dislikes, "12-01", { dated: "11-01" }],
+    ];
+
+    expect(await saved(five)).toEqual([[[dislikes, true]], [dislikes]]);
+    expect(await saved(four)).toEqual([[[likes, true]], [likes]]);
+    expect(await saved(returned)).toEqual([[[dislikes, true]], [dislikes]]);
+  });
+
   it("lets a stance stand once its source withdrew the opposite one", async () => {
     type Save = readonly [string, "preference" | "disinterest", string];
     const stancesAfter = async (saves: readonly Save[]) => {

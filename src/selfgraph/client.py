@@ -2579,7 +2579,15 @@ class SelfGraph:
                         _ops.stated_starts(resolved.preferences, start),
                     )
                 )
-                preferences = await _ops.current_stances(tx, ns, preferences)
+                preferences = await _ops.current_stances(
+                    tx,
+                    ns,
+                    preferences,
+                    _ops.stated_starts(resolved.preferences, start),
+                    created_at,
+                    (source_id, source_version) if replace_source and source_id is not None else None,
+                    kept,
+                )
                 found[:] = [*await _ops.recheck_value_changes(tx, ns, preferences, found), *notes]
                 if conflicts == "supersede" and retired:
                     relations = await _ops.restore_stated(

@@ -11607,21 +11607,95 @@ function sourceBackfillMarks(
 }
 
 /**
- * Read again the preferences a write left retired, which replacing a source may have brought back.
+ * Settle the stances of a write that replaced a source, and read the written preferences as they are stored now.
+ *
+ * A preference only the replaced versions stated is retired. A written one left retired while no opposite stance is
+ * current comes back as a new revision.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
  * @param prefs (readonly Preference[]): the written preferences.
- * @return (Promise<Preference[]>): the same preferences in order, each one now current in its newest version.
+ * @param stated (ReadonlyMap<string, Date | null>): the start the write gives each preference (see statedStarts).
+ * @param known (Date): the timestamp of the write.
+ * @param replaced (readonly [string, string] | null): the source id and the version that now replaces its others, or
+ *     null when the write replaced none.
+ * @param kept (ReadonlySet<string>): ids that stay though this write does not state them.
+ * @return (Promise<Preference[]>): the same preferences in order, each in its newest stored version.
  */
-export async function currentStances(runner: Runner, ns: string, prefs: readonly Preference[]): Promise<Preference[]> {
-  const retired = [...new Set(prefs.filter((p) => !p.is_current).map((p) => p.id))].sort(comparePy);
-  const versions = await relationVersions(runner, ns, retired, "preference");
+export async function currentStances(
+  runner: Runner,
+  ns: string,
+  prefs: readonly Preference[],
+  stated: ReadonlyMap<string, Date | null>,
+  known: Date,
+  replaced: readonly [string, string] | null,
+  kept: ReadonlySet<string>,
+): Promise<Preference[]> {
+  if (replaced !== null) await retireDroppedStances(runner, ns, stated, known, replaced, kept);
+  const ids = [...new Set(prefs.map((p) => p.id))].sort(comparePy);
+  const versions = await relationVersions(runner, ns, ids, "preference");
+  const newest = new Map([...versions].map(([pid, edges]) => [pid, newestEdge(edges)!] as const));
+  for (const [pid, edge] of replaced === null ? [] : [...newest]) {
+    const pref = preferenceOf(edge);
+    if (pref.is_current) continue;
+    const rivals = (await keyRivals(runner, ns, [pref])).get(slotOf(pref))!;
+    if ([...rivals.values()].some((old) => opposes(old, pref))) continue;
+    const props: Props = {
+      ...edge.props,
+      revision: revisionOf(edge) + 1,
+      event_time: toIso(stated.get(pid) ?? effectiveTime(pref)),
+      created_at: toIso(known),
+      is_current: true,
+      invalidated_at: null,
+      invalidated_by: null,
+      invalidated_known_at: null,
+    };
+    const rows: EdgeWrite[] = [[edge.type, edge.from_id, edge.to_id, props]];
+    precheckEdges(runner, ns, L_PROFILE, L_ENTITY, rows);
+    await schedule(runner, ns, [props]);
+    await runner.createEdges(ns, L_PROFILE, L_ENTITY, rows);
+    newest.set(pid, { ...edge, props });
+  }
   return prefs.map((p) => {
-    const edges = versions.get(p.id);
-    const newest = edges ? preferenceOf(newestEdge(edges)!) : null;
-    return newest?.is_current ? newest : p;
+    const edge = newest.get(p.id);
+    return edge ? preferenceOf(edge) : p;
   });
+}
+
+/**
+ * Retire the current preferences only the replaced versions of a source stated.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param stated (ReadonlyMap<string, Date | null>): the preferences this write states.
+ * @param known (Date): the timestamp of the write.
+ * @param replaced (readonly [string, string]): the source id and the version that now replaces its others.
+ * @param kept (ReadonlySet<string>): ids that stay though this write does not state them.
+ */
+async function retireDroppedStances(
+  runner: Runner,
+  ns: string,
+  stated: ReadonlyMap<string, Date | null>,
+  known: Date,
+  [sourceId, version]: readonly [string, string],
+  kept: ReadonlySet<string>,
+): Promise<void> {
+  const rows = await scan(nodeListing(runner, ns, L_EVIDENCE, { equals: { source_id: sourceId } }), BATCH);
+  const gone = [...new Set(rows.map((row) => row.target_id as string))]
+    .filter((id) => id.startsWith("preference:") && !stated.has(id) && !kept.has(id))
+    .sort(comparePy);
+  const elsewhere = await statedElsewhere(runner, ns, sourceId, gone);
+  for (const rid of gone) {
+    const edge = elsewhere.has(rid) ? null : await runner.getCurrentEdge(ns, rid);
+    if (edge === null || !isPreferenceType(edge.type) || !edge.props.is_current) continue;
+    const ended = {
+      invalidated_at: toIso(effectiveTime(preferenceOf(edge))),
+      invalidated_by: version,
+      invalidated_known_at: toIso(known),
+    };
+    await schedule(runner, ns, [{ id: rid, ...ended }]);
+    await runner.updateCurrentEdge(ns, rid, { is_current: false, ...ended });
+  }
 }
 
 /**

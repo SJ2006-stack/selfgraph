@@ -10500,18 +10500,69 @@ def _source_backfill_marks(
     return marks
 
 
-async def current_stances(runner: GraphPrimitives, ns: str, prefs: Sequence[Preference]) -> list[Preference]:
-    """Read again the preferences a write left retired, which replacing a source may have brought back.
+async def current_stances(
+    runner: GraphPrimitives,
+    ns: str,
+    prefs: Sequence[Preference],
+    stated: Mapping[str, datetime | None],
+    known: datetime,
+    replaced: tuple[str, str] | None,
+    kept: Collection[str],
+) -> list[Preference]:
+    """Settle the stances of a write that replaced a source, and read the written preferences as they are stored now.
+
+    A preference only the replaced versions stated is retired. A written one left retired comes back as a new
+    revision while no opposite one is current.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param prefs (Sequence[Preference]): the written preferences.
-    @return (list[Preference]): the same preferences in order, each one now current in its newest version.
+    @param stated (Mapping[str, datetime | None]): the start the write gives each preference (see stated_starts).
+    @param known (datetime): the timestamp of the write.
+    @param replaced (tuple[str, str] | None): the source id and the version that now replaces its others, or None when
+        the write replaced none.
+    @param kept (Collection[str]): ids that stay though this write does not state them.
+    @return (list[Preference]): the same preferences in order, each in its newest stored version.
     """
-    retired = sorted({p.id for p in prefs if not p.is_current})
-    versions = await _relation_versions(runner, ns, retired, "preference")
-    newest = {pid: _preference_of(max(edges, key=_revision)) for pid, edges in versions.items()}
-    return [newest[p.id] if p.id in newest and newest[p.id].is_current else p for p in prefs]
+    if replaced is not None:
+        source_id, version = replaced
+        fetch = partial(runner.match_nodes, ns, L_EVIDENCE, equals={"source_id": source_id})
+        targets = {row["target_id"] for row in await _paged(fetch, page=_BATCH)}
+        gone = sorted(rid for rid in targets - set(stated) - set(kept) if rid.startswith("preference:"))
+        elsewhere = await _stated_elsewhere(runner, ns, source_id, gone)
+        for rid in gone:
+            edge = None if rid in elsewhere else await runner.get_current_edge(ns, rid)
+            if edge is None or not _is_preference_type(edge["type"]) or not edge["props"]["is_current"]:
+                continue
+            ended = {"invalidated_at": to_iso(effective_time(_preference_of(edge))), "invalidated_by": version}
+            ended["invalidated_known_at"] = to_iso(known)
+            await schedule(runner, ns, [{"id": rid, **ended}])
+            await runner.update_current_edge(ns, rid, {"is_current": False, **ended})
+    versions = await _relation_versions(runner, ns, sorted({p.id for p in prefs}), "preference")
+    newest = {pid: max(edges, key=_revision) for pid, edges in versions.items()}
+    for pid, edge in list(newest.items()) if replaced is not None else ():
+        pref = _preference_of(edge)
+        if pref.is_current:
+            continue
+        rivals = (await _key_rivals(runner, ns, [pref]))[_slot(pref)]
+        if any(_opposes(old, pref) for old in rivals.values()):
+            continue
+        props = {
+            **edge["props"],
+            "revision": _revision(edge) + 1,
+            "event_time": to_iso(stated.get(pid) or effective_time(pref)),
+            "created_at": to_iso(known),
+            "is_current": True,
+            "invalidated_at": None,
+            "invalidated_by": None,
+            "invalidated_known_at": None,
+        }
+        row = (edge["type"], edge["from_id"], edge["to_id"], props)
+        await _precheck_edges(runner, ns, L_PROFILE, L_ENTITY, [row])
+        await schedule(runner, ns, [props])
+        await runner.create_edges(ns, L_PROFILE, L_ENTITY, [row])
+        newest[pid] = {**edge, "props": props}
+    return [_preference_of(newest[p.id]) if p.id in newest else p for p in prefs]
 
 
 async def _stance_support(

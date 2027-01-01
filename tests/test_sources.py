@@ -3026,3 +3026,34 @@ def test_a_stance_its_source_withdrew_no_longer_holds_back_the_opposite_one():
         assert stances_after(six[:3]) == [a]
         assert stances_after(six) == [a]
         assert stances_after(four) == [b]
+
+
+def test_a_source_replaced_by_earlier_text_leaves_the_stance_it_states():
+    likes, dislikes = "preference", "disinterest"
+
+    def saved(saves):
+        g = fresh_graph("src")
+        for text, stance, when, dated, options in saves:
+            pref = {"subject_entity": "person:ann", "key": "editor", "value_entity": "tool:vim", "stance": stance}
+            if dated:
+                pref["event_time"] = f"2026-{dated}"
+            facts = {"entities": [{"type": "Person", "name": "Ann"}, {"type": "Tool", "name": "vim"}]}
+            facts["preferences"] = [pref] * options.get("times", 1)
+            args = {"source_id": "note", "facts": facts, "event_time": f"2026-{when}"}
+            args["replace_source"] = options.get("replace", True)
+            result = run(g.insert.text(text, **args))
+        stored = [p.stance for p in run(g.preferences.list()).items]
+        return [(p.stance, p.is_current) for p in result.preferences], stored
+
+    five = [("preference", likes, "12-15", None, {}), ("disinterest", dislikes, "12-15", None, {})]
+    five += [("c", likes, "11-01", None, {}), ("preference", likes, "12-15", None, {})]
+    five += [("a", dislikes, "12-01", None, {})]
+    four = [("t", likes, "12-15", None, {}), ("t", dislikes, "11-01", None, {})]
+    four += [("t", dislikes, "12-15", None, {}), ("t", likes, "11-01", None, {})]
+    returned = [("t4", dislikes, "12-15", None, {"times": 2}), ("t1", likes, "12-15", None, {"replace": False})]
+    returned += [("t3", likes, "11-01", "11-01", {}), ("t4", dislikes, "11-01", None, {})]
+    returned += [("same", dislikes, "12-01", "11-01", {})]
+
+    assert saved(five) == ([(dislikes, True)], [dislikes])
+    assert saved(four) == ([(likes, True)], [likes])
+    assert saved(returned) == ([(dislikes, True)], [dislikes])
