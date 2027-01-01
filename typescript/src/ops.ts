@@ -5223,6 +5223,9 @@ export function capSlots(
   return cap.limits.map(([side, limit]) => [[cap.canonical, side, side === "from" ? fromEntity : toEntity], limit]);
 }
 
+/** The latest time a Date holds, for a search with no end. */
+const LAST_DATE = new Date(8.64e15);
+
 /**
  * The entity ids to lock before a relation write: every source, and every endpoint a max_count constrains.
  *
@@ -5314,7 +5317,7 @@ export class Contradictions {
           version.created_at,
         )
       : version.created_at;
-    if (version.is_current) this.ended.delete(version.id);
+    if (version.is_current || restored || version.invalidated_by === null) this.ended.delete(version.id);
     return rankOf(version, restored, written);
   }
 
@@ -5325,6 +5328,35 @@ export class Contradictions {
    * @param retired (ReadonlyMap<string, [string, Date]> | undefined): pending retirements from the current settle run.
    * @return (Array<[Date, Date | null]>): list of [start, end] intervals where the relation was valid.
    */
+  /** Whether a relation's newest revision has an end nothing displaced it with, so it was ended by hand. */
+  private endedByHand(rid: string): boolean {
+    const last = this.versions.get(rid)?.at(-1);
+    return last !== undefined && last.invalidated_at !== null && last.invalidated_by === null;
+  }
+
+  /**
+   * Find when newer relations took a relation's place, which they must be seen to do when some ended by hand.
+   *
+   * @return ([string, Date] | null): the displacing relation and time, or null when the places were never all taken.
+   */
+  private placedAt(
+    newer: Array<[Rank, string]>,
+    limit: number,
+    old: string,
+    windows: ReadonlyMap<string, Array<[Date, Date | null]>>,
+    current: ReadonlyMap<string, unknown>,
+    retired: ReadonlyMap<string, unknown>,
+  ): [string, Date] | null {
+    if (newer.length - newer.filter(([, o]) => this.endedByHand(o)).length >= limit) {
+      return this.displacedAt(newer, limit, old, windows);
+    }
+    const spans = new Map(windows);
+    for (const [, o] of newer) {
+      if (current.has(o) && !retired.has(o)) spans.set(o, [[this.starts.get(o)!, null]]);
+    }
+    return this.overlapBefore(newer, limit, old, spans, LAST_DATE);
+  }
+
   private factWindows(rid: string, retired?: ReadonlyMap<string, [string, Date]>): Array<[Date, Date | null]> {
     const versions = this.versions.get(rid);
     if (!versions || versions.length === 0) {
@@ -5704,6 +5736,8 @@ export class Contradictions {
       for (const old of ranked) {
         const newer = this.newer(facts, old);
         if (newer.length < limit) continue;
+        const placed = this.placedAt(newer, limit, old, windows, group, retired);
+        if (placed === null) continue;
         if (this.certified.has(old)) {
           slots.push(
             insertWarning(
@@ -5714,7 +5748,7 @@ export class Contradictions {
           );
           continue;
         }
-        const [by, at] = this.displacedAt(newer, limit, old, windows);
+        const [by, at] = placed;
         if (!retired.has(old)) slots.push(old);
         if (!retired.has(old) || epochMicros(at) < epochMicros(retired.get(old)![1])) {
           retired.set(old, [by, at]);

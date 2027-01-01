@@ -1407,3 +1407,23 @@ def test_a_relation_ended_by_hand_and_stated_again_on_the_day_of_its_rival_wins(
 
     assert employers(2006, 2009, 2040, 2100) == [["globex"], ["globex"], ["globex"], []]
     assert [str(v.invalidated_at)[:4] for v in run(g.relations.versions(acme))] == ["2008"]
+
+
+def test_an_ended_job_holds_a_place_only_while_it_overlaps_the_others():
+    schema = {"relations": [{"type": "WORKS_AT", "from": {"max_count": 2}}]}
+
+    def current_after(first):
+        g = fresh_graph("contra", schema=schema, contradiction="supersede")
+
+        def job(company, year):
+            rel = works_at(company, event_time=utc(year, 1, 1))
+            return run(g.insert.facts({"entities": PEOPLE, "relations": [rel]})).relations[0]
+
+        job("acme", first)
+        ended = job("globex", 2008)
+        run(g.relations.end(ended.id, at=utc(2012, 1, 1)))
+        job("initech", 2015)
+        return sorted(r.to_entity for r in run(g.relations.list()).items)
+
+    for first in (2007, 2008):
+        assert current_after(first) == ["company:acme", "company:initech"]

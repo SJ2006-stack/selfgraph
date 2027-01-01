@@ -2813,6 +2813,25 @@ function suite(spec: StoreSpec): void {
     }
   });
 
+  it("counts an ended job only while it overlaps the others", async () => {
+    const schema: Schema = { relations: [{ type: "WORKS_AT", from: { max_count: 2 } }] };
+    const currentAfter = async (first: number) => {
+      const g = open({ schema, contradiction: "supersede" });
+      const job = async (company: string, year: number) =>
+        (await g.insert.facts({ entities: PEOPLE, relations: [annAt(company, year)] })).relations[0]!;
+
+      await job("acme", first);
+      const ended = await job("globex", 2008);
+      await g.relations.end(ended.id, { at: at(2012) });
+      await job("initech", 2015);
+      return (await g.relations.list()).items.map((r) => r.to_entity).sort();
+    };
+
+    for (const first of [2007, 2008]) {
+      expect(await currentAfter(first)).toEqual(["company:acme", "company:initech"]);
+    }
+  });
+
   it("correct refuses a start at or after the next revision or the end", async () => {
     const g = await graph("supersede");
     await insert(g, [annAt("acme", 2020)]);

@@ -5106,9 +5106,18 @@ class Contradictions:
         self._starts[version.id] = _run_start(found)
         written = version.is_current or restored or version.invalidated_by is None
         when = min(aware(v.created_at) for v in found) if restored else aware(version.created_at)
-        if version.is_current:
+        if written:
             self._ended.pop(version.id, None)
         return (effective_time(version), when if written else _NEVER)
+
+    def _ended_by_hand(self, rid: str) -> bool:
+        """Check whether a relation's newest revision has an end nothing displaced it with.
+
+        @param rid (str): the relation id.
+        @return (bool): whether it was ended by hand.
+        """
+        versions = self._versions.get(rid)
+        return bool(versions) and versions[-1].invalidated_at is not None and versions[-1].invalidated_by is None
 
     def _fact_windows(
         self,
@@ -5420,6 +5429,13 @@ class Contradictions:
                 newer = self._newer(facts, old)
                 if len(newer) < limit:
                     continue
+                found = None
+                if len(newer) - sum(self._ended_by_hand(o) for _, o in newer) < limit:
+                    open_ended = {o: [(self._starts[o], None)] for _, o in newer if o in group and o not in retired}
+                    last = datetime.max.replace(tzinfo=timezone.utc)
+                    found = self._overlap_before(newer, limit, old, {**windows, **open_ended}, last)
+                    if found is None:
+                        continue
                 if old in self._certified:
                     slots.append(
                         InsertWarning(
@@ -5429,7 +5445,7 @@ class Contradictions:
                         )
                     )
                     continue
-                by, at = self._displaced_at(newer, limit, old, windows)
+                by, at = found or self._displaced_at(newer, limit, old, windows)
                 if old not in retired:
                     slots.append(old)
                 if old not in retired or at < retired[old][1]:
