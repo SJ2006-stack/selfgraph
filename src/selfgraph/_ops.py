@@ -5493,7 +5493,9 @@ class Contradictions:
                     continue
                 found = None
                 if len(newer) - sum(self._ended_by_hand(o) for _, o in newer) < limit:
-                    open_ended = {o: [(self._starts[o], None)] for _, o in newer if o in group and o not in retired}
+                    open_ended: dict[str, list[tuple[datetime, datetime | None]]] = {
+                        o: [(self._starts[o], None)] for _, o in newer if o in group and o not in retired
+                    }
                     last = datetime.max.replace(tzinfo=timezone.utc)
                     found = self._overlap_before(newer, limit, old, {**windows, **open_ended}, last)
                     if found is None:
