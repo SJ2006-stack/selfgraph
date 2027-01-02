@@ -670,6 +670,8 @@ async function finishSourceReplacement(
     held_facts: readonly HeldFact[];
     restates: boolean;
     fresh: boolean;
+    /** The facts are read now and no later write came between, so this write settles the stances. */
+    ordered: boolean;
     stored: boolean;
     was_current: boolean;
     conflicts: string;
@@ -747,7 +749,9 @@ async function finishSourceReplacement(
     args.preferences,
     args.starts,
     created_at,
-    args.replace ? [args.source_id, source_version] : null,
+    args.replace && args.ordered && !(args.fresh || withheld || (args.incomplete && args.held === null))
+      ? [args.source_id, source_version]
+      : null,
     kept,
   );
   const sorted = (keep: (id: string) => boolean) => [...produced].filter(keep).sort(comparePy);
@@ -1188,6 +1192,7 @@ export class Insert {
           restates: restates || completes,
           fresh,
           stored,
+          ordered: !source.waits && saidAt === null,
           was_current: had.includes(sourceVersion),
           conflicts,
           caps,

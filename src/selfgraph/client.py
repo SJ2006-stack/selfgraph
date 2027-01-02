@@ -2629,13 +2629,15 @@ class SelfGraph:
                         _ops.stance_starts(resolved.preferences, start),
                     )
                 )
+                unread = waits or fresh or withheld or (incomplete and held is None)
+                replaces = replace_source and source_id is not None and said_at is None and not unread
                 preferences = await _ops.current_stances(
                     tx,
                     ns,
                     preferences,
                     _ops.stance_starts(resolved.preferences, start),
                     created_at,
-                    (source_id, source_version) if replace_source and source_id is not None else None,
+                    (source_id, source_version) if replaces else None,
                     kept,
                 )
                 found[:] = [*await _ops.recheck_value_changes(tx, ns, preferences, found), *notes]
